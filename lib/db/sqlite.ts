@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { getTodayIST } from "@/lib/utils";
 
@@ -376,12 +377,23 @@ let cachedDb: Database.Database | null = null;
 export function getDb(): Database.Database {
   if (cachedDb) return cachedDb;
 
-  const dbPath =
-    process.env.SQLITE_DB_PATH?.trim() ||
-    path.join(process.cwd(), "data", "classdesk.db");
+  let dbPath = process.env.SQLITE_DB_PATH?.trim();
+
+  if (!dbPath) {
+    if (process.env.VERCEL === "1" || process.env.VERCEL_ENV) {
+      dbPath = path.join(os.tmpdir(), "classdesk.db");
+    } else {
+      dbPath = path.join(process.cwd(), "data", "classdesk.db");
+    }
+  }
 
   if (dbPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    try {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    } catch {
+      dbPath = path.join(os.tmpdir(), "classdesk.db");
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
   }
 
   const db = new Database(dbPath);
