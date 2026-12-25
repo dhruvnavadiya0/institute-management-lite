@@ -5,44 +5,32 @@ Operations dashboard for coaching institutes and tuition centres: enquiries, adm
 ## Tech Stack
 
 - **App:** Next.js 15 (App Router), TypeScript, Tailwind CSS, Lucide React, Recharts, Zod
-- **Database:** Local SQLite (`better-sqlite3`, stored at `data/classdesk.db`, auto-migrated & seeded on first run)
+- **Storage:** Zero-native-dependency transactional JSON store (`data/classdesk.json` locally, `/tmp/classdesk.json` on Vercel) with a unified single-lambda API router (`/api/[[...route]]`)
 - **Auth:** Signed HTTP-only session cookies (`scrypt` password hashing + HMAC-SHA256)
 - **AI Assistant:** Google Gemini (`@google/genai`, `gemini-2.5-flash` default)
 
 ## Local Setup
-
-### 1. Prerequisites
-
-- Node.js 20+ and npm
-- Google Gemini API key (`GEMINI_API_KEY`) for the AI assistant
-
-### 2. Configure Environment Variables
-
-Copy `.env.example` to `.env.local` and set your Gemini API key:
-
-```env
-GEMINI_API_KEY=<your-gemini-api-key>
-GEMINI_MODEL=gemini-2.5-flash
-AUTH_SECRET=local-dev-secret
-```
-
-### 3. Run the Application
 
 ```powershell
 npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. On first run, `data/classdesk.db` is created and seeded automatically with **Summit Learning Centre** (3 courses, 4 batches, 16 fictional Indian students, 6 enquiries, attendance history, and fee obligations).
-
-### 4. Local Demo Login Accounts
-
-Sign in at `/login` (one-click autofill buttons are available on the login card):
+Open `http://localhost:3000`. Sign in at `/login` with the seeded **Summit Learning Centre** accounts (one-click autofill buttons are on the login card):
 
 - **Admin:** `admin@summit-demo.local` / `SummitDemo2026!`
 - **Staff:** `staff@summit-demo.local` / `SummitStaff2026!`
 
-### 5. Verification Commands
+## Vercel Environment Variables
+
+| Variable | Required | Notes |
+|---|---|---|
+| `GEMINI_API_KEY` | Yes (for AI) | Server-side Google Gemini API key |
+| `GEMINI_MODEL` | Optional | Defaults to `gemini-2.5-flash` |
+| `AUTH_SECRET` | Recommended | Random secret for signing session cookies |
+| `DEMO_AUTO_SIGNIN_EMAIL` | Optional | Set `admin@summit-demo.local` to skip `/login` for public demos |
+
+## Verification
 
 ```powershell
 npm run typecheck

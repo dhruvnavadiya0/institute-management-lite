@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DbError, getDb } from "@/lib/db/sqlite";
+import { DbError, getStore, mutateStore } from "@/lib/db/store";
 import { deriveFeeStatus } from "@/lib/domain/metrics";
 import { getMonthStartIST, getTodayIST } from "@/lib/utils";
 
@@ -20,70 +20,68 @@ export interface FeeBalanceRow {
 
 export function listFeeBalances(
   workspaceId: string,
-  filters?: { studentId?: string; enrollmentIds?: string[]; onlyOutstanding?: boolean }
+  filters?: {
+    studentId?: string;
+    enrollmentIds?: string[];
+    onlyOutstanding?: boolean;
+  }
 ): FeeBalanceRow[] {
-  const db = getDb();
+  const db = getStore();
   const today = getTodayIST();
+  const enrMap = new Map(
+    db.enrollments
+      .filter((e) => e.workspace_id === workspaceId)
+      .map((e) => [e.id, e])
+  );
 
-  let sql = `
-    SELECT
-      fo.id AS obligation_id,
-      fo.workspace_id,
-      fo.enrollment_id,
-      e.student_id,
-      e.batch_id,
-      fo.label,
-      fo.due_date,
-      fo.amount_paise,
-      COALESCE(SUM(CASE WHEN p.status = 'posted' THEN p.amount_paise ELSE 0 END), 0) AS posted_paid_paise
-    FROM fee_obligations fo
-    JOIN enrollments e
-      ON e.workspace_id = fo.workspace_id
-     AND e.id = fo.enrollment_id
-    LEFT JOIN payments p
-      ON p.workspace_id = fo.workspace_id
-     AND p.obligation_id = fo.id
-    WHERE fo.workspace_id = ?
-  `;
-  const params: unknown[] = [workspaceId];
-
-  if (filters?.studentId) {
-    sql += " AND e.student_id = ?";
-    params.push(filters.studentId);
-  }
-  if (filters?.enrollmentIds && filters.enrollmentIds.length > 0) {
-    sql += ` AND fo.enrollment_id IN (${filters.enrollmentIds.map(() => "?").join(",")})`;
-    params.push(...filters.enrollmentIds);
+  const paidByObligation = new Map<string, number>();
+  for (const p of db.payments) {
+    if (p.workspace_id === workspaceId && p.status === "posted") {
+      paidByObligation.set(
+        p.obligation_id,
+        (paidByObligation.get(p.obligation_id) ?? 0) + p.amount_paise
+      );
+    }
   }
 
-  sql += " GROUP BY fo.id ORDER BY fo.due_date ASC";
+  let rows: FeeBalanceRow[] = [];
+  for (const fo of db.fee_obligations) {
+    if (fo.workspace_id !== workspaceId) continue;
+    const enr = enrMap.get(fo.enrollment_id);
+    if (!enr) continue;
+    if (filters?.studentId && enr.student_id !== filters.studentId) continue;
+    if (
+      filters?.enrollmentIds &&
+      filters.enrollmentIds.length > 0 &&
+      !filters.enrollmentIds.includes(fo.enrollment_id)
+    ) {
+      continue;
+    }
 
-  const rows = db.prepare(sql).all(...params) as {
-    obligation_id: string;
-    workspace_id: string;
-    enrollment_id: string;
-    student_id: string;
-    batch_id: string;
-    label: string;
-    due_date: string;
-    amount_paise: number;
-    posted_paid_paise: number;
-  }[];
-
-  const mapped: FeeBalanceRow[] = rows.map((r) => {
-    const derived = deriveFeeStatus(r.amount_paise, r.posted_paid_paise);
-    return {
-      ...r,
+    const postedPaid = paidByObligation.get(fo.id) ?? 0;
+    const derived = deriveFeeStatus(fo.amount_paise, postedPaid);
+    rows.push({
+      obligation_id: fo.id,
+      workspace_id: fo.workspace_id,
+      enrollment_id: fo.enrollment_id,
+      student_id: enr.student_id,
+      batch_id: enr.batch_id,
+      label: fo.label,
+      due_date: fo.due_date,
+      amount_paise: fo.amount_paise,
+      posted_paid_paise: postedPaid,
       outstanding_paise: derived.outstandingPaise,
       payment_status: derived.status,
-      overdue: derived.outstandingPaise > 0 && r.due_date < today,
-    };
-  });
+      overdue: derived.outstandingPaise > 0 && fo.due_date < today,
+    });
+  }
+
+  rows.sort((a, b) => a.due_date.localeCompare(b.due_date));
 
   if (filters?.onlyOutstanding) {
-    return mapped.filter((m) => m.outstanding_paise > 0);
+    rows = rows.filter((r) => r.outstanding_paise > 0);
   }
-  return mapped;
+  return rows;
 }
 
 export function admitStudentTx(input: {
@@ -101,7 +99,6 @@ export function admitStudentTx(input: {
   feeLabel: string;
   enquiryId?: string;
 }) {
-  const db = getDb();
   if (input.feePaise < 0) {
     throw new DbError("Fee amount must be non-negative", "22023");
   }
@@ -109,20 +106,21 @@ export function admitStudentTx(input: {
   const today = getTodayIST();
   const admittedOn = input.admittedOn || today;
   const dueDate = input.dueDate || admittedOn;
+  const now = new Date().toISOString();
 
-  const tx = db.transaction(() => {
-    const batch = db
-      .prepare("SELECT id, active FROM batches WHERE workspace_id = ? AND id = ?")
-      .get(input.workspaceId, input.batchId) as { id: string; active: number } | undefined;
-
+  return mutateStore((db) => {
+    const batch = db.batches.find(
+      (b) => b.workspace_id === input.workspaceId && b.id === input.batchId
+    );
     if (!batch) throw new DbError("Batch not found in workspace", "23503");
-    if (!batch.active) throw new DbError("Cannot admit student into an inactive batch", "22023");
+    if (!batch.active) {
+      throw new DbError("Cannot admit student into an inactive batch", "22023");
+    }
 
     if (input.enquiryId) {
-      const enq = db
-        .prepare("SELECT id, status FROM enquiries WHERE workspace_id = ? AND id = ?")
-        .get(input.workspaceId, input.enquiryId) as { id: string; status: string } | undefined;
-
+      const enq = db.enquiries.find(
+        (e) => e.workspace_id === input.workspaceId && e.id === input.enquiryId
+      );
       if (!enq) throw new DbError("Enquiry not found in workspace", "23503");
       if (enq.status === "converted") {
         throw new DbError("Enquiry has already been converted", "23505");
@@ -132,85 +130,95 @@ export function admitStudentTx(input: {
       }
     }
 
+    const admNo = input.admissionNo.trim();
+    const dupAdm = db.students.some(
+      (s) =>
+        s.workspace_id === input.workspaceId &&
+        s.admission_no.toLowerCase() === admNo.toLowerCase()
+    );
+    if (dupAdm) {
+      throw new DbError("Admission number already exists in workspace", "23505");
+    }
+
     const studentId = crypto.randomUUID();
     const enrollmentId = crypto.randomUUID();
     let obligationId: string | null = null;
 
-    try {
-      db.prepare(
-        `INSERT INTO students (id, workspace_id, admission_no, full_name, contact, guardian_name, guardian_contact, admitted_on, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`
-      ).run(
-        studentId,
-        input.workspaceId,
-        input.admissionNo.trim(),
-        input.fullName.trim(),
-        input.contact.trim(),
-        input.guardianName?.trim() || null,
-        input.guardianContact?.trim() || null,
-        admittedOn
-      );
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("UNIQUE")) {
-        throw new DbError("Admission number already exists in workspace", "23505");
-      }
-      throw err;
-    }
+    db.students.push({
+      id: studentId,
+      workspace_id: input.workspaceId,
+      admission_no: admNo,
+      full_name: input.fullName.trim(),
+      contact: input.contact.trim(),
+      guardian_name: input.guardianName?.trim() || null,
+      guardian_contact: input.guardianContact?.trim() || null,
+      admitted_on: admittedOn,
+      active: true,
+      created_at: now,
+      updated_at: now,
+    });
 
-    db.prepare(
-      `INSERT INTO enrollments (id, workspace_id, student_id, batch_id, joined_on, status)
-       VALUES (?, ?, ?, ?, ?, 'active')`
-    ).run(enrollmentId, input.workspaceId, studentId, input.batchId, admittedOn);
+    db.enrollments.push({
+      id: enrollmentId,
+      workspace_id: input.workspaceId,
+      student_id: studentId,
+      batch_id: input.batchId,
+      joined_on: admittedOn,
+      left_on: null,
+      status: "active",
+      created_at: now,
+      updated_at: now,
+    });
 
     if (input.feePaise > 0) {
       obligationId = crypto.randomUUID();
-      db.prepare(
-        `INSERT INTO fee_obligations (id, workspace_id, enrollment_id, label, amount_paise, due_date)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(
-        obligationId,
-        input.workspaceId,
-        enrollmentId,
-        input.feeLabel.trim() || "Course Fee",
-        input.feePaise,
-        dueDate
-      );
+      db.fee_obligations.push({
+        id: obligationId,
+        workspace_id: input.workspaceId,
+        enrollment_id: enrollmentId,
+        label: input.feeLabel.trim() || "Course Fee",
+        amount_paise: input.feePaise,
+        due_date: dueDate,
+        created_at: now,
+        updated_at: now,
+      });
     }
 
     if (input.enquiryId) {
-      db.prepare(
-        `UPDATE enquiries
-         SET status = 'converted', converted_student_id = ?, updated_at = datetime('now')
-         WHERE workspace_id = ? AND id = ?`
-      ).run(studentId, input.workspaceId, input.enquiryId);
+      const enq = db.enquiries.find(
+        (e) => e.workspace_id === input.workspaceId && e.id === input.enquiryId
+      )!;
+      enq.status = "converted";
+      enq.converted_student_id = studentId;
+      enq.updated_at = now;
 
-      db.prepare(
-        `INSERT INTO audit_events (id, workspace_id, actor_user_id, entity_type, entity_id, action, metadata)
-         VALUES (?, ?, ?, 'enquiry', ?, 'enquiry.converted', ?)`
-      ).run(
-        crypto.randomUUID(),
-        input.workspaceId,
-        input.actorUserId,
-        input.enquiryId,
-        JSON.stringify({ student_id: studentId, batch_id: input.batchId })
-      );
+      db.audit_events.push({
+        id: crypto.randomUUID(),
+        workspace_id: input.workspaceId,
+        actor_user_id: input.actorUserId,
+        entity_type: "enquiry",
+        entity_id: input.enquiryId,
+        action: "enquiry.converted",
+        metadata: { student_id: studentId, batch_id: input.batchId },
+        occurred_at: now,
+      });
     }
 
-    db.prepare(
-      `INSERT INTO audit_events (id, workspace_id, actor_user_id, entity_type, entity_id, action, metadata)
-       VALUES (?, ?, ?, 'student', ?, 'student.admitted', ?)`
-    ).run(
-      crypto.randomUUID(),
-      input.workspaceId,
-      input.actorUserId,
-      studentId,
-      JSON.stringify({
+    db.audit_events.push({
+      id: crypto.randomUUID(),
+      workspace_id: input.workspaceId,
+      actor_user_id: input.actorUserId,
+      entity_type: "student",
+      entity_id: studentId,
+      action: "student.admitted",
+      metadata: {
         enrollment_id: enrollmentId,
         batch_id: input.batchId,
         obligation_id: obligationId,
         fee_paise: input.feePaise,
-      })
-    );
+      },
+      occurred_at: now,
+    });
 
     return {
       student_id: studentId,
@@ -219,8 +227,6 @@ export function admitStudentTx(input: {
       enquiry_id: input.enquiryId ?? null,
     };
   });
-
-  return tx();
 }
 
 export function saveAttendanceTx(input: {
@@ -228,9 +234,11 @@ export function saveAttendanceTx(input: {
   actorUserId: string;
   batchId: string;
   attendanceDate: string;
-  records: { enrollmentId: string; status: "present" | "absent" | "late" | "leave" }[];
+  records: {
+    enrollmentId: string;
+    status: "present" | "absent" | "late" | "leave";
+  }[];
 }) {
-  const db = getDb();
   const today = getTodayIST();
   if (input.attendanceDate > today) {
     throw new DbError(
@@ -239,63 +247,72 @@ export function saveAttendanceTx(input: {
     );
   }
 
-  const tx = db.transaction(() => {
-    const batch = db
-      .prepare("SELECT id FROM batches WHERE workspace_id = ? AND id = ?")
-      .get(input.workspaceId, input.batchId);
+  const now = new Date().toISOString();
+
+  return mutateStore((db) => {
+    const batch = db.batches.find(
+      (b) => b.workspace_id === input.workspaceId && b.id === input.batchId
+    );
     if (!batch) throw new DbError("Batch not found in workspace", "23503");
-
-    const checkEligible = db.prepare(
-      `SELECT 1 FROM enrollments
-       WHERE workspace_id = ? AND id = ? AND batch_id = ?
-         AND joined_on <= ?
-         AND (left_on IS NULL OR left_on >= ?)
-         AND (status = 'active' OR left_on IS NOT NULL)`
-    );
-
-    const upsert = db.prepare(
-      `INSERT INTO attendance (id, workspace_id, enrollment_id, attendance_date, status, marked_by)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace_id, enrollment_id, attendance_date)
-       DO UPDATE SET status = excluded.status, marked_by = excluded.marked_by, updated_at = datetime('now')`
-    );
 
     let savedCount = 0;
     for (const rec of input.records) {
-      const ok = checkEligible.get(
-        input.workspaceId,
-        rec.enrollmentId,
-        input.batchId,
-        input.attendanceDate,
-        input.attendanceDate
+      const enr = db.enrollments.find(
+        (e) =>
+          e.workspace_id === input.workspaceId &&
+          e.id === rec.enrollmentId &&
+          e.batch_id === input.batchId &&
+          e.joined_on <= input.attendanceDate &&
+          (e.left_on === null || e.left_on >= input.attendanceDate) &&
+          (e.status === "active" || e.left_on !== null)
       );
-      if (!ok) {
+
+      if (!enr) {
         throw new DbError(
           `Enrollment ${rec.enrollmentId} is not eligible for batch on ${input.attendanceDate}`,
           "22023"
         );
       }
-      upsert.run(
-        crypto.randomUUID(),
-        input.workspaceId,
-        rec.enrollmentId,
-        input.attendanceDate,
-        rec.status,
-        input.actorUserId
+
+      const existing = db.attendance.find(
+        (a) =>
+          a.workspace_id === input.workspaceId &&
+          a.enrollment_id === rec.enrollmentId &&
+          a.attendance_date === input.attendanceDate
       );
+
+      if (existing) {
+        existing.status = rec.status;
+        existing.marked_by = input.actorUserId;
+        existing.updated_at = now;
+      } else {
+        db.attendance.push({
+          id: crypto.randomUUID(),
+          workspace_id: input.workspaceId,
+          enrollment_id: rec.enrollmentId,
+          attendance_date: input.attendanceDate,
+          status: rec.status,
+          marked_by: input.actorUserId,
+          created_at: now,
+          updated_at: now,
+        });
+      }
       savedCount++;
     }
 
-    db.prepare(
-      `INSERT INTO audit_events (id, workspace_id, actor_user_id, entity_type, entity_id, action, metadata)
-       VALUES (?, ?, ?, 'batch', ?, 'attendance.saved', ?)`
-    ).run(
-      crypto.randomUUID(),
-      input.workspaceId,
-      input.actorUserId,
-      input.batchId,
-      JSON.stringify({ attendance_date: input.attendanceDate, saved_count: savedCount })
-    );
+    db.audit_events.push({
+      id: crypto.randomUUID(),
+      workspace_id: input.workspaceId,
+      actor_user_id: input.actorUserId,
+      entity_type: "batch",
+      entity_id: input.batchId,
+      action: "attendance.saved",
+      metadata: {
+        attendance_date: input.attendanceDate,
+        saved_count: savedCount,
+      },
+      occurred_at: now,
+    });
 
     return {
       saved_count: savedCount,
@@ -303,8 +320,6 @@ export function saveAttendanceTx(input: {
       batch_id: input.batchId,
     };
   });
-
-  return tx();
 }
 
 export function recordPaymentTx(input: {
@@ -316,41 +331,34 @@ export function recordPaymentTx(input: {
   reference: string;
   idempotencyKey: string;
 }) {
-  const db = getDb();
   if (input.amountPaise <= 0) {
     throw new DbError("Payment amount must be positive", "22023");
   }
 
-  const tx = db.transaction(() => {
-    const obligation = db
-      .prepare("SELECT id, amount_paise FROM fee_obligations WHERE workspace_id = ? AND id = ?")
-      .get(input.workspaceId, input.obligationId) as
-      | { id: string; amount_paise: number }
-      | undefined;
+  const now = new Date().toISOString();
 
+  return mutateStore((db) => {
+    const obligation = db.fee_obligations.find(
+      (o) => o.workspace_id === input.workspaceId && o.id === input.obligationId
+    );
     if (!obligation) {
       throw new DbError("Fee obligation not found in workspace", "23503");
     }
 
-    const existing = db
-      .prepare(
-        "SELECT id, obligation_id, amount_paise, method, reference FROM payments WHERE workspace_id = ? AND idempotency_key = ?"
+    const postedTotal = db.payments
+      .filter(
+        (p) =>
+          p.workspace_id === input.workspaceId &&
+          p.obligation_id === input.obligationId &&
+          p.status === "posted"
       )
-      .get(input.workspaceId, input.idempotencyKey.trim()) as
-      | {
-          id: string;
-          obligation_id: string;
-          amount_paise: number;
-          method: string;
-          reference: string;
-        }
-      | undefined;
+      .reduce((acc, p) => acc + p.amount_paise, 0);
 
-    const sumRow = db
-      .prepare(
-        "SELECT COALESCE(SUM(amount_paise), 0) AS total FROM payments WHERE workspace_id = ? AND obligation_id = ? AND status = 'posted'"
-      )
-      .get(input.workspaceId, input.obligationId) as { total: number };
+    const idemKey = input.idempotencyKey.trim();
+    const existing = db.payments.find(
+      (p) =>
+        p.workspace_id === input.workspaceId && p.idempotency_key === idemKey
+    );
 
     if (existing) {
       if (
@@ -363,7 +371,7 @@ export function recordPaymentTx(input: {
           reference: existing.reference,
           amount_paise: existing.amount_paise,
           obligation_id: existing.obligation_id,
-          outstanding_paise: Math.max(obligation.amount_paise - sumRow.total, 0),
+          outstanding_paise: Math.max(obligation.amount_paise - postedTotal, 0),
           idempotent_replay: true,
         };
       }
@@ -373,7 +381,7 @@ export function recordPaymentTx(input: {
       );
     }
 
-    const remaining = obligation.amount_paise - sumRow.total;
+    const remaining = obligation.amount_paise - postedTotal;
     if (input.amountPaise > remaining) {
       throw new DbError(
         `Overpayment rejected: payment ${input.amountPaise} exceeds remaining balance ${remaining}`,
@@ -381,45 +389,50 @@ export function recordPaymentTx(input: {
       );
     }
 
-    const paymentId = crypto.randomUUID();
     const ref = input.reference.trim();
-    try {
-      db.prepare(
-        `INSERT INTO payments (id, workspace_id, obligation_id, amount_paise, paid_at, method, reference, idempotency_key, recorded_by, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted')`
-      ).run(
-        paymentId,
-        input.workspaceId,
-        input.obligationId,
-        input.amountPaise,
-        new Date().toISOString(),
-        input.method,
-        ref,
-        input.idempotencyKey.trim(),
-        input.actorUserId
-      );
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("UNIQUE")) {
-        throw new DbError("Payment reference already exists", "23505");
-      }
-      throw err;
+    const dupRef = db.payments.some(
+      (p) =>
+        p.workspace_id === input.workspaceId &&
+        p.reference.toLowerCase() === ref.toLowerCase()
+    );
+    if (dupRef) {
+      throw new DbError("Payment reference already exists", "23505");
     }
 
-    db.prepare(
-      `INSERT INTO audit_events (id, workspace_id, actor_user_id, entity_type, entity_id, action, metadata)
-       VALUES (?, ?, ?, 'payment', ?, 'payment.recorded', ?)`
-    ).run(
-      crypto.randomUUID(),
-      input.workspaceId,
-      input.actorUserId,
-      paymentId,
-      JSON.stringify({
+    const paymentId = crypto.randomUUID();
+    db.payments.push({
+      id: paymentId,
+      workspace_id: input.workspaceId,
+      obligation_id: input.obligationId,
+      amount_paise: input.amountPaise,
+      paid_at: now,
+      method: input.method,
+      reference: ref,
+      idempotency_key: idemKey,
+      recorded_by: input.actorUserId,
+      status: "posted",
+      voided_at: null,
+      voided_by: null,
+      void_reason: null,
+      created_at: now,
+      updated_at: now,
+    });
+
+    db.audit_events.push({
+      id: crypto.randomUUID(),
+      workspace_id: input.workspaceId,
+      actor_user_id: input.actorUserId,
+      entity_type: "payment",
+      entity_id: paymentId,
+      action: "payment.recorded",
+      metadata: {
         obligation_id: input.obligationId,
         amount_paise: input.amountPaise,
         method: input.method,
         reference: ref,
-      })
-    );
+      },
+      occurred_at: now,
+    });
 
     return {
       payment_id: paymentId,
@@ -430,8 +443,6 @@ export function recordPaymentTx(input: {
       idempotent_replay: false,
     };
   });
-
-  return tx();
 }
 
 export function voidPaymentTx(input: {
@@ -440,75 +451,76 @@ export function voidPaymentTx(input: {
   paymentId: string;
   reason: string;
 }) {
-  const db = getDb();
   const reason = input.reason.trim();
-  if (!reason) {
-    throw new DbError("Void reason is required", "22023");
-  }
+  if (!reason) throw new DbError("Void reason is required", "22023");
 
-  const tx = db.transaction(() => {
-    const payment = db
-      .prepare("SELECT id, obligation_id, amount_paise, status FROM payments WHERE workspace_id = ? AND id = ?")
-      .get(input.workspaceId, input.paymentId) as
-      | { id: string; obligation_id: string; amount_paise: number; status: string }
-      | undefined;
+  const now = new Date().toISOString();
 
-    if (!payment) {
-      throw new DbError("Payment not found in workspace", "23503");
-    }
+  return mutateStore((db) => {
+    const payment = db.payments.find(
+      (p) => p.workspace_id === input.workspaceId && p.id === input.paymentId
+    );
+    if (!payment) throw new DbError("Payment not found in workspace", "23503");
     if (payment.status === "voided") {
       throw new DbError("Payment is already voided", "22023");
     }
 
-    const voidedAt = new Date().toISOString();
-    db.prepare(
-      `UPDATE payments
-       SET status = 'voided', voided_at = ?, voided_by = ?, void_reason = ?, updated_at = datetime('now')
-       WHERE workspace_id = ? AND id = ?`
-    ).run(voidedAt, input.actorUserId, reason, input.workspaceId, input.paymentId);
+    payment.status = "voided";
+    payment.voided_at = now;
+    payment.voided_by = input.actorUserId;
+    payment.void_reason = reason;
+    payment.updated_at = now;
 
-    db.prepare(
-      `INSERT INTO audit_events (id, workspace_id, actor_user_id, entity_type, entity_id, action, metadata)
-       VALUES (?, ?, ?, 'payment', ?, 'payment.voided', ?)`
-    ).run(
-      crypto.randomUUID(),
-      input.workspaceId,
-      input.actorUserId,
-      input.paymentId,
-      JSON.stringify({
+    db.audit_events.push({
+      id: crypto.randomUUID(),
+      workspace_id: input.workspaceId,
+      actor_user_id: input.actorUserId,
+      entity_type: "payment",
+      entity_id: input.paymentId,
+      action: "payment.voided",
+      metadata: {
         obligation_id: payment.obligation_id,
         amount_paise: payment.amount_paise,
         reason,
-      })
-    );
+      },
+      occurred_at: now,
+    });
 
     return {
       payment_id: input.paymentId,
       status: "voided",
-      voided_at: voidedAt,
+      voided_at: now,
     };
   });
-
-  return tx();
 }
 
 export function getDashboardMetricsQuery(workspaceId: string) {
-  const db = getDb();
+  const db = getStore();
   const today = getTodayIST();
   const monthStart = getMonthStartIST();
 
-  const ws = db
-    .prepare("SELECT timezone FROM workspaces WHERE id = ?")
-    .get(workspaceId) as { timezone: string } | undefined;
+  const ws = db.workspaces.find((w) => w.id === workspaceId);
+  const activeStudentIds = new Set(
+    db.students
+      .filter((s) => s.workspace_id === workspaceId && s.active)
+      .map((s) => s.id)
+  );
 
-  const activeStudents = db
-    .prepare(
-      `SELECT COUNT(DISTINCT e.student_id) AS cnt
-       FROM enrollments e
-       JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
-       WHERE e.workspace_id = ? AND e.status = 'active' AND s.active = 1`
-    )
-    .get(workspaceId) as { cnt: number };
+  const activeEnrolledStudents = new Set<string>();
+  let eligibleToday = 0;
+
+  for (const e of db.enrollments) {
+    if (
+      e.workspace_id === workspaceId &&
+      e.status === "active" &&
+      activeStudentIds.has(e.student_id)
+    ) {
+      activeEnrolledStudents.add(e.student_id);
+      if (e.joined_on <= today && (e.left_on === null || e.left_on >= today)) {
+        eligibleToday++;
+      }
+    }
+  }
 
   const balances = listFeeBalances(workspaceId);
   let outstandingPaise = 0;
@@ -518,49 +530,33 @@ export function getDashboardMetricsQuery(workspaceId: string) {
     if (b.overdue) overduePaise += b.outstanding_paise;
   }
 
-  const postedPayments = db
-    .prepare("SELECT amount_paise, paid_at FROM payments WHERE workspace_id = ? AND status = 'posted'")
-    .all(workspaceId) as { amount_paise: number; paid_at: string }[];
-
   let collectionsMonthPaise = 0;
-  for (const p of postedPayments) {
-    const istDate = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date(p.paid_at));
-    if (istDate >= monthStart && istDate <= today) {
-      collectionsMonthPaise += p.amount_paise;
+  for (const p of db.payments) {
+    if (p.workspace_id === workspaceId && p.status === "posted") {
+      const istDate = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date(p.paid_at));
+      if (istDate >= monthStart && istDate <= today) {
+        collectionsMonthPaise += p.amount_paise;
+      }
     }
   }
 
-  const unresolvedEnquiries = db
-    .prepare(
-      "SELECT COUNT(*) AS cnt FROM enquiries WHERE workspace_id = ? AND status IN ('new', 'contacted', 'interested')"
-    )
-    .get(workspaceId) as { cnt: number };
-
-  const eligibleToday = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM enrollments e
-       JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
-       WHERE e.workspace_id = ? AND e.status = 'active' AND s.active = 1
-         AND e.joined_on <= ? AND (e.left_on IS NULL OR e.left_on >= ?)`
-    )
-    .get(workspaceId, today, today) as { cnt: number };
-
-  const todayMarks = db
-    .prepare(
-      "SELECT status, COUNT(*) AS cnt FROM attendance WHERE workspace_id = ? AND attendance_date = ? GROUP BY status"
-    )
-    .all(workspaceId, today) as { status: string; cnt: number }[];
+  const unresolvedEnquiriesCount = db.enquiries.filter(
+    (eq) =>
+      eq.workspace_id === workspaceId &&
+      (eq.status === "new" ||
+        eq.status === "contacted" ||
+        eq.status === "interested")
+  ).length;
 
   const counts = { present: 0, absent: 0, late: 0, leave: 0 };
-  for (const row of todayMarks) {
-    if (row.status in counts) {
-      counts[row.status as keyof typeof counts] = row.cnt;
+  for (const a of db.attendance) {
+    if (a.workspace_id === workspaceId && a.attendance_date === today) {
+      counts[a.status]++;
     }
   }
   const markedTotal = counts.present + counts.absent + counts.late + counts.leave;
@@ -568,16 +564,16 @@ export function getDashboardMetricsQuery(workspaceId: string) {
   return {
     institute_date: today,
     timezone: ws?.timezone ?? "Asia/Kolkata",
-    active_students_count: activeStudents.cnt,
+    active_students_count: activeEnrolledStudents.size,
     outstanding_fees_paise: outstandingPaise,
     overdue_fees_paise: overduePaise,
     collections_this_month_paise: collectionsMonthPaise,
-    unresolved_enquiries_count: unresolvedEnquiries.cnt,
+    unresolved_enquiries_count: unresolvedEnquiriesCount,
     today_attendance: {
-      eligible_total: eligibleToday.cnt,
+      eligible_total: eligibleToday,
       ...counts,
       marked_total: markedTotal,
-      unmarked: Math.max(eligibleToday.cnt - markedTotal, 0),
+      unmarked: Math.max(eligibleToday - markedTotal, 0),
     },
   };
 }

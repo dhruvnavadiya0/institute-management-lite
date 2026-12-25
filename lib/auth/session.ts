@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { getDb } from "@/lib/db/sqlite";
+import { getStore } from "@/lib/db/store";
 
 export type WorkspaceRole = "admin" | "staff";
 
@@ -80,28 +80,14 @@ export type PageSessionResult =
     };
 
 function loadWorkspaceSessionByUserId(userId: string): PageSessionResult {
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT u.id AS user_id, u.email, wm.workspace_id, wm.role, w.name AS workspace_name, w.timezone
-       FROM users u
-       JOIN workspace_members wm ON wm.user_id = u.id
-       JOIN workspaces w ON w.id = wm.workspace_id
-       WHERE u.id = ?
-       LIMIT 1`
-    )
-    .get(userId) as
-    | {
-        user_id: string;
-        email: string;
-        workspace_id: string;
-        role: WorkspaceRole;
-        workspace_name: string;
-        timezone: string;
-      }
-    | undefined;
+  const db = getStore();
+  const user = db.users.find((u) => u.id === userId);
+  const member = db.workspace_members.find((m) => m.user_id === userId);
+  const ws = member
+    ? db.workspaces.find((w) => w.id === member.workspace_id)
+    : undefined;
 
-  if (!row) {
+  if (!user || !member || !ws) {
     return {
       ok: false,
       reason: "no_workspace",
@@ -113,12 +99,12 @@ function loadWorkspaceSessionByUserId(userId: string): PageSessionResult {
   return {
     ok: true,
     session: {
-      userId: row.user_id,
-      email: row.email,
-      workspaceId: row.workspace_id,
-      workspaceName: row.workspace_name,
-      timezone: row.timezone,
-      role: row.role,
+      userId: user.id,
+      email: user.email,
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      timezone: ws.timezone,
+      role: member.role,
     },
   };
 }
@@ -137,10 +123,8 @@ export async function getOptionalPageSession(): Promise<PageSessionResult> {
 
     const demoEmail = process.env.DEMO_AUTO_SIGNIN_EMAIL?.trim().toLowerCase();
     if (demoEmail) {
-      const db = getDb();
-      const user = db
-        .prepare("SELECT id FROM users WHERE lower(email) = ?")
-        .get(demoEmail) as { id: string } | undefined;
+      const db = getStore();
+      const user = db.users.find((u) => u.email.toLowerCase() === demoEmail);
       if (user) {
         return loadWorkspaceSessionByUserId(user.id);
       }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AuthError } from "@/lib/auth/session";
-import { DbError } from "@/lib/db/sqlite";
+import { DbError } from "@/lib/db/store";
 
 export function jsonOk<T>(data: T, status = 200) {
   return NextResponse.json(data, { status });

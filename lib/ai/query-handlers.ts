@@ -1,7 +1,7 @@
 import type { AiIntentPayload } from "@/lib/ai/intent-schema";
 import { calculateAttendanceRate } from "@/lib/domain/metrics";
 import { formatDateIN, formatINR, getMonthStartIST, getTodayIST } from "@/lib/utils";
-import { getDb } from "@/lib/db/sqlite";
+import { getStore } from "@/lib/db/store";
 import { listFeeBalances } from "@/lib/db/domain";
 
 export interface QueryResultPayload {
@@ -55,22 +55,23 @@ export function executeIntentQuery(
   payload: AiIntentPayload
 ): QueryResultPayload {
   const { intent, filters } = payload;
-  const db = getDb();
+  const db = getStore();
 
   switch (intent) {
     case "list_overdue_fees":
     case "list_outstanding_fees": {
       const onlyOverdue = intent === "list_overdue_fees";
       const balances = listFeeBalances(workspaceId, { onlyOutstanding: true });
-      const students = db
-        .prepare("SELECT id, full_name, admission_no FROM students WHERE workspace_id = ?")
-        .all(workspaceId) as Array<{ id: string; full_name: string; admission_no: string }>;
-      const batches = db
-        .prepare("SELECT id, name FROM batches WHERE workspace_id = ?")
-        .all(workspaceId) as Array<{ id: string; name: string }>;
-
-      const sMap = new Map(students.map((s) => [s.id, s]));
-      const bMap = new Map(batches.map((b) => [b.id, b]));
+      const sMap = new Map(
+        db.students
+          .filter((s) => s.workspace_id === workspaceId)
+          .map((s) => [s.id, s])
+      );
+      const bMap = new Map(
+        db.batches
+          .filter((b) => b.workspace_id === workspaceId)
+          .map((b) => [b.id, b])
+      );
 
       let items = balances.filter((r) => (onlyOverdue ? r.overdue : true));
 
@@ -114,7 +115,7 @@ export function executeIntentQuery(
     }
 
     case "get_student_fee_balance": {
-      const nameQuery = filters.studentName?.trim();
+      const nameQuery = filters.studentName?.trim().toLowerCase();
       if (!nameQuery) {
         return {
           answer: "Please specify which student's fee balance you want to check.",
@@ -123,19 +124,17 @@ export function executeIntentQuery(
         };
       }
 
-      const matches = db
-        .prepare(
-          "SELECT id, full_name, admission_no FROM students WHERE workspace_id = ? AND full_name LIKE ? LIMIT 10"
+      const matches = db.students
+        .filter(
+          (s) =>
+            s.workspace_id === workspaceId &&
+            s.full_name.toLowerCase().includes(nameQuery)
         )
-        .all(workspaceId, `%${nameQuery}%`) as Array<{
-        id: string;
-        full_name: string;
-        admission_no: string;
-      }>;
+        .slice(0, 10);
 
       if (matches.length === 0) {
         return {
-          answer: `No student matching "${nameQuery}" was found in this workspace.`,
+          answer: `No student matching "${filters.studentName}" was found in this workspace.`,
           columns: [],
           rows: [],
         };
@@ -143,7 +142,7 @@ export function executeIntentQuery(
 
       if (matches.length > 1) {
         return {
-          answer: `Multiple students matched "${nameQuery}". Please specify one:`,
+          answer: `Multiple students matched "${filters.studentName}". Please specify one:`,
           columns: ["Student", "Admission No"],
           rows: matches.map((m) => ({
             Student: m.full_name,
@@ -175,26 +174,20 @@ export function executeIntentQuery(
 
     case "get_collections": {
       const { from, to, label } = resolvePeriodDates(filters);
-      const allPayments = db
-        .prepare(
-          "SELECT amount_paise, method, paid_at, reference FROM payments WHERE workspace_id = ? AND status = 'posted' ORDER BY paid_at DESC"
-        )
-        .all(workspaceId) as Array<{
-        amount_paise: number;
-        method: string;
-        paid_at: string;
-        reference: string;
-      }>;
-
-      const filtered = allPayments.filter((p) => {
-        const istDate = new Intl.DateTimeFormat("en-CA", {
-          timeZone: "Asia/Kolkata",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date(p.paid_at));
-        return istDate >= from && istDate <= to;
-      });
+      const filtered = db.payments
+        .filter((p) => {
+          if (p.workspace_id !== workspaceId || p.status !== "posted") {
+            return false;
+          }
+          const istDate = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Kolkata",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date(p.paid_at));
+          return istDate >= from && istDate <= to;
+        })
+        .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
 
       const totalPaise = filtered.reduce((acc, p) => acc + p.amount_paise, 0);
 
@@ -212,17 +205,15 @@ export function executeIntentQuery(
 
     case "get_attendance_summary": {
       const { from, to, label } = resolvePeriodDates(filters);
-      const rows = db
-        .prepare(
-          "SELECT status FROM attendance WHERE workspace_id = ? AND attendance_date >= ? AND attendance_date <= ?"
-        )
-        .all(workspaceId, from, to) as Array<{
-        status: "present" | "absent" | "late" | "leave";
-      }>;
-
       const counts = { present: 0, absent: 0, late: 0, leave: 0 };
-      for (const row of rows) {
-        counts[row.status]++;
+      for (const row of db.attendance) {
+        if (
+          row.workspace_id === workspaceId &&
+          row.attendance_date >= from &&
+          row.attendance_date <= to
+        ) {
+          counts[row.status]++;
+        }
       }
       const rate = calculateAttendanceRate(counts);
 
@@ -241,32 +232,23 @@ export function executeIntentQuery(
 
     case "list_low_attendance": {
       const threshold = filters.thresholdPercent ?? 75;
-      const attRows = db
-        .prepare("SELECT enrollment_id, status FROM attendance WHERE workspace_id = ?")
-        .all(workspaceId) as Array<{
-        enrollment_id: string;
-        status: "present" | "absent" | "late" | "leave";
-      }>;
-      const enrollments = db
-        .prepare(
-          `SELECT e.id, s.full_name, s.admission_no, b.name AS batch_name
-           FROM enrollments e
-           JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
-           JOIN batches b ON b.workspace_id = e.workspace_id AND b.id = e.batch_id
-           WHERE e.workspace_id = ? AND e.status = 'active'`
-        )
-        .all(workspaceId) as Array<{
-        id: string;
-        full_name: string;
-        admission_no: string;
-        batch_name: string;
-      }>;
+      const sMap = new Map(
+        db.students
+          .filter((s) => s.workspace_id === workspaceId)
+          .map((s) => [s.id, s])
+      );
+      const bMap = new Map(
+        db.batches
+          .filter((b) => b.workspace_id === workspaceId)
+          .map((b) => [b.id, b])
+      );
 
       const byEnr = new Map<
         string,
         { present: number; absent: number; late: number; leave: number }
       >();
-      for (const a of attRows) {
+      for (const a of db.attendance) {
+        if (a.workspace_id !== workspaceId) continue;
         const b = byEnr.get(a.enrollment_id) ?? {
           present: 0,
           absent: 0,
@@ -278,15 +260,16 @@ export function executeIntentQuery(
       }
 
       const lowRows: Record<string, string | number>[] = [];
-      for (const e of enrollments) {
+      for (const e of db.enrollments) {
+        if (e.workspace_id !== workspaceId || e.status !== "active") continue;
         const c = byEnr.get(e.id);
         if (!c) continue;
         const rate = calculateAttendanceRate(c);
         if (rate !== null && rate < threshold) {
           lowRows.push({
-            Student: e.full_name,
-            "Admission No": e.admission_no,
-            Batch: e.batch_name,
+            Student: sMap.get(e.student_id)?.full_name ?? "Unknown",
+            "Admission No": sMap.get(e.student_id)?.admission_no ?? "—",
+            Batch: bMap.get(e.batch_id)?.name ?? "—",
             "Rate (%)": `${rate}%`,
             "P / L / A": `${c.present} / ${c.late} / ${c.absent}`,
           });
@@ -304,38 +287,53 @@ export function executeIntentQuery(
     }
 
     case "count_active_students": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(DISTINCT e.student_id) AS cnt
-           FROM enrollments e
-           JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
-           WHERE e.workspace_id = ? AND e.status = 'active' AND s.active = 1`
-        )
-        .get(workspaceId) as { cnt: number };
+      const activeStudentIds = new Set(
+        db.students
+          .filter((s) => s.workspace_id === workspaceId && s.active)
+          .map((s) => s.id)
+      );
+      const enrolled = new Set(
+        db.enrollments
+          .filter(
+            (e) =>
+              e.workspace_id === workspaceId &&
+              e.status === "active" &&
+              activeStudentIds.has(e.student_id)
+          )
+          .map((e) => e.student_id)
+      );
 
       return {
-        answer: `There are currently ${row.cnt} active enrolled student(s).`,
+        answer: `There are currently ${enrolled.size} active enrolled student(s).`,
         columns: ["Metric", "Value"],
-        rows: [{ Metric: "Active Enrolled Students", Value: row.cnt }],
+        rows: [{ Metric: "Active Enrolled Students", Value: enrolled.size }],
       };
     }
 
     case "list_pending_enquiries": {
-      const rows = db
-        .prepare(
-          `SELECT eq.full_name, eq.contact, eq.status, eq.source, c.name AS course_name
-           FROM enquiries eq
-           LEFT JOIN courses c ON c.workspace_id = eq.workspace_id AND c.id = eq.interested_course_id
-           WHERE eq.workspace_id = ? AND eq.status IN ('new', 'contacted', 'interested')
-           ORDER BY eq.created_at DESC`
+      const cMap = new Map(
+        db.courses
+          .filter((c) => c.workspace_id === workspaceId)
+          .map((c) => [c.id, c])
+      );
+      const rows = db.enquiries
+        .filter(
+          (eq) =>
+            eq.workspace_id === workspaceId &&
+            (eq.status === "new" ||
+              eq.status === "contacted" ||
+              eq.status === "interested")
         )
-        .all(workspaceId) as Array<{
-        full_name: string;
-        contact: string;
-        status: string;
-        source: string;
-        course_name: string | null;
-      }>;
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((eq) => ({
+          Name: eq.full_name,
+          Contact: eq.contact,
+          Course: eq.interested_course_id
+            ? cMap.get(eq.interested_course_id)?.name ?? "—"
+            : "—",
+          Status: eq.status,
+          Source: eq.source,
+        }));
 
       return {
         answer:
@@ -343,13 +341,7 @@ export function executeIntentQuery(
             ? "There are no open enquiries."
             : `There are ${rows.length} open enquiry record(s) awaiting follow-up or conversion.`,
         columns: ["Name", "Contact", "Course", "Status", "Source"],
-        rows: rows.map((eq) => ({
-          Name: eq.full_name,
-          Contact: eq.contact,
-          Course: eq.course_name ?? "—",
-          Status: eq.status,
-          Source: eq.source,
-        })),
+        rows,
       };
     }
 
