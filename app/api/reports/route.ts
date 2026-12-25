@@ -3,77 +3,74 @@ import { requireApiSession } from "@/lib/auth/session";
 import { handleApiError, jsonOk } from "@/lib/api/responses";
 import { calculateAttendanceRate } from "@/lib/domain/metrics";
 import { getMonthStartIST, getTodayIST } from "@/lib/utils";
+import { getDb } from "@/lib/db/sqlite";
 
 export async function GET(request: NextRequest) {
   try {
-    const { supabase, session } = await requireApiSession();
+    const { session } = await requireApiSession();
     const { searchParams } = new URL(request.url);
     const from = searchParams.get("from") || getMonthStartIST();
     const to = searchParams.get("to") || getTodayIST();
     const batchId = searchParams.get("batchId") || "all";
 
-    const [paymentsRes, attendanceRes, batchesRes, enrollmentsRes] =
-      await Promise.all([
-        supabase
-          .from("payments")
-          .select("id, amount_paise, paid_at, method, obligation_id, fee_obligations(enrollment_id, enrollments(batch_id))")
-          .eq("workspace_id", session.workspaceId)
-          .eq("status", "posted")
-          .gte("paid_at", `${from}T00:00:00+05:30`)
-          .lte("paid_at", `${to}T23:59:59+05:30`)
-          .order("paid_at", { ascending: true }),
-        supabase
-          .from("attendance")
-          .select("attendance_date, status, enrollment_id, enrollments(batch_id)")
-          .eq("workspace_id", session.workspaceId)
-          .gte("attendance_date", from)
-          .lte("attendance_date", to)
-          .order("attendance_date", { ascending: true }),
-        supabase
-          .from("batches")
-          .select("id, name")
-          .eq("workspace_id", session.workspaceId)
-          .order("name"),
-        supabase
-          .from("enrollments")
-          .select("id, batch_id")
-          .eq("workspace_id", session.workspaceId),
-      ]);
+    const db = getDb();
 
-    if (paymentsRes.error) throw paymentsRes.error;
-    if (attendanceRes.error) throw attendanceRes.error;
-    if (batchesRes.error) throw batchesRes.error;
-    if (enrollmentsRes.error) throw enrollmentsRes.error;
+    const payments = db
+      .prepare(
+        `SELECT p.id, p.amount_paise, p.paid_at, p.method, e.batch_id
+         FROM payments p
+         JOIN fee_obligations fo ON fo.workspace_id = p.workspace_id AND fo.id = p.obligation_id
+         JOIN enrollments e ON e.workspace_id = fo.workspace_id AND e.id = fo.enrollment_id
+         WHERE p.workspace_id = ? AND p.status = 'posted'
+         ORDER BY p.paid_at ASC`
+      )
+      .all(session.workspaceId) as Array<{
+      id: string;
+      amount_paise: number;
+      paid_at: string;
+      method: string;
+      batch_id: string;
+    }>;
 
-    const filteredPayments = (paymentsRes.data ?? []).filter((p) => {
-      if (batchId === "all") return true;
-      const fo = p.fee_obligations as unknown as {
-        enrollments?: { batch_id?: string };
-      } | null;
-      return fo?.enrollments?.batch_id === batchId;
-    });
+    const attendanceRows = db
+      .prepare(
+        `SELECT a.attendance_date, a.status, e.batch_id
+         FROM attendance a
+         JOIN enrollments e ON e.workspace_id = a.workspace_id AND e.id = a.enrollment_id
+         WHERE a.workspace_id = ? AND a.attendance_date >= ? AND a.attendance_date <= ?
+         ORDER BY a.attendance_date ASC`
+      )
+      .all(session.workspaceId, from, to) as Array<{
+      attendance_date: string;
+      status: "present" | "absent" | "late" | "leave";
+      batch_id: string;
+    }>;
+
+    const batches = db
+      .prepare("SELECT id, name FROM batches WHERE workspace_id = ? ORDER BY name ASC")
+      .all(session.workspaceId) as Array<{ id: string; name: string }>;
 
     const collectionsByDate = new Map<string, number>();
     let totalCollectionsPaise = 0;
-    for (const p of filteredPayments) {
+    let paymentCount = 0;
+
+    for (const p of payments) {
+      if (batchId !== "all" && p.batch_id !== batchId) continue;
       const istDate = new Intl.DateTimeFormat("en-CA", {
         timeZone: "Asia/Kolkata",
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
       }).format(new Date(p.paid_at));
+      if (istDate < from || istDate > to) continue;
+
       collectionsByDate.set(
         istDate,
         (collectionsByDate.get(istDate) ?? 0) + p.amount_paise
       );
       totalCollectionsPaise += p.amount_paise;
+      paymentCount++;
     }
-
-    const filteredAttendance = (attendanceRes.data ?? []).filter((a) => {
-      if (batchId === "all") return true;
-      const enr = a.enrollments as unknown as { batch_id?: string } | null;
-      return enr?.batch_id === batchId;
-    });
 
     const attByDate = new Map<
       string,
@@ -81,7 +78,8 @@ export async function GET(request: NextRequest) {
     >();
     const totalCounts = { present: 0, absent: 0, late: 0, leave: 0 };
 
-    for (const a of filteredAttendance) {
+    for (const a of attendanceRows) {
+      if (batchId !== "all" && a.batch_id !== batchId) continue;
       const bucket = attByDate.get(a.attendance_date) ?? {
         present: 0,
         absent: 0,
@@ -113,10 +111,10 @@ export async function GET(request: NextRequest) {
       from,
       to,
       batchId,
-      batches: batchesRes.data ?? [],
+      batches,
       summary: {
         totalCollectionsPaise,
-        paymentCount: filteredPayments.length,
+        paymentCount,
         attendanceCounts: totalCounts,
         attendanceRatePercent: calculateAttendanceRate(totalCounts),
       },

@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import { requireApiSession } from "@/lib/auth/session";
 import { handleApiError, jsonError, jsonOk } from "@/lib/api/responses";
 import { convertEnquirySchema } from "@/lib/validation/schemas";
+import { getDb } from "@/lib/db/sqlite";
+import { admitStudentTx } from "@/lib/db/domain";
 
 export async function POST(
   request: NextRequest,
@@ -9,37 +11,38 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
-    const { supabase, session } = await requireApiSession(["admin", "staff"]);
+    const { session } = await requireApiSession(["admin", "staff"]);
     const body = await request.json();
     const parsed = convertEnquirySchema.parse(body);
 
-    const { data: enquiry, error: eqErr } = await supabase
-      .from("enquiries")
-      .select("id, full_name, contact, status")
-      .eq("workspace_id", session.workspaceId)
-      .eq("id", id)
-      .maybeSingle();
+    const db = getDb();
+    const enquiry = db
+      .prepare(
+        "SELECT id, full_name, contact, status FROM enquiries WHERE workspace_id = ? AND id = ?"
+      )
+      .get(session.workspaceId, id) as
+      | { id: string; full_name: string; contact: string; status: string }
+      | undefined;
 
-    if (eqErr) throw eqErr;
     if (!enquiry) return jsonError("Enquiry not found", 404);
 
-    const { data, error } = await supabase.rpc("admit_student", {
-      p_workspace_id: session.workspaceId,
-      p_admission_no: parsed.admissionNo,
-      p_full_name: enquiry.full_name,
-      p_contact: enquiry.contact,
-      p_batch_id: parsed.batchId,
-      p_guardian_name: parsed.guardianName ?? undefined,
-      p_guardian_contact: parsed.guardianContact ?? undefined,
-      p_admitted_on: parsed.admittedOn ?? undefined,
-      p_fee_paise: parsed.feePaise,
-      p_due_date: parsed.dueDate ?? undefined,
-      p_fee_label: parsed.feeLabel,
-      p_enquiry_id: id,
+    const admission = admitStudentTx({
+      workspaceId: session.workspaceId,
+      actorUserId: session.userId,
+      admissionNo: parsed.admissionNo,
+      fullName: enquiry.full_name,
+      contact: enquiry.contact,
+      batchId: parsed.batchId,
+      guardianName: parsed.guardianName ?? null,
+      guardianContact: parsed.guardianContact ?? null,
+      admittedOn: parsed.admittedOn,
+      feePaise: parsed.feePaise,
+      dueDate: parsed.dueDate,
+      feeLabel: parsed.feeLabel,
+      enquiryId: id,
     });
 
-    if (error) throw error;
-    return jsonOk({ admission: data }, 201);
+    return jsonOk({ admission }, 201);
   } catch (err) {
     return handleApiError(err);
   }

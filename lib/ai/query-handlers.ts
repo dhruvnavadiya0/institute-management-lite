@@ -1,8 +1,8 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@/lib/db/database.types";
 import type { AiIntentPayload } from "@/lib/ai/intent-schema";
 import { calculateAttendanceRate } from "@/lib/domain/metrics";
 import { formatDateIN, formatINR, getMonthStartIST, getTodayIST } from "@/lib/utils";
+import { getDb } from "@/lib/db/sqlite";
+import { listFeeBalances } from "@/lib/db/domain";
 
 export interface QueryResultPayload {
   answer: string;
@@ -36,7 +36,11 @@ function resolvePeriodDates(filters: AiIntentPayload["filters"]): {
       month: "2-digit",
       day: "2-digit",
     }).format(d);
-    return { from, to: today, label: `last 7 days (${formatDateIN(from)} – ${formatDateIN(today)})` };
+    return {
+      from,
+      to: today,
+      label: `last 7 days (${formatDateIN(from)} – ${formatDateIN(today)})`,
+    };
   }
   const monthStart = getMonthStartIST();
   return {
@@ -46,68 +50,49 @@ function resolvePeriodDates(filters: AiIntentPayload["filters"]): {
   };
 }
 
-export async function executeIntentQuery(
-  supabase: SupabaseClient<Database>,
+export function executeIntentQuery(
   workspaceId: string,
   payload: AiIntentPayload
-): Promise<QueryResultPayload> {
+): QueryResultPayload {
   const { intent, filters } = payload;
+  const db = getDb();
 
   switch (intent) {
     case "list_overdue_fees":
     case "list_outstanding_fees": {
       const onlyOverdue = intent === "list_overdue_fees";
-      const [balRes, stuRes, batRes] = await Promise.all([
-        supabase
-          .from("v_fee_balances")
-          .select("*")
-          .eq("workspace_id", workspaceId)
-          .gt("outstanding_paise", 0)
-          .order("due_date", { ascending: true }),
-        supabase
-          .from("students")
-          .select("id, full_name, admission_no")
-          .eq("workspace_id", workspaceId),
-        supabase
-          .from("batches")
-          .select("id, name")
-          .eq("workspace_id", workspaceId),
-      ]);
-      if (balRes.error) throw balRes.error;
-      if (stuRes.error) throw stuRes.error;
-      if (batRes.error) throw batRes.error;
+      const balances = listFeeBalances(workspaceId, { onlyOutstanding: true });
+      const students = db
+        .prepare("SELECT id, full_name, admission_no FROM students WHERE workspace_id = ?")
+        .all(workspaceId) as Array<{ id: string; full_name: string; admission_no: string }>;
+      const batches = db
+        .prepare("SELECT id, name FROM batches WHERE workspace_id = ?")
+        .all(workspaceId) as Array<{ id: string; name: string }>;
 
-      const sMap = new Map((stuRes.data ?? []).map((s) => [s.id, s]));
-      const bMap = new Map((batRes.data ?? []).map((b) => [b.id, b]));
+      const sMap = new Map(students.map((s) => [s.id, s]));
+      const bMap = new Map(batches.map((b) => [b.id, b]));
 
-      let items = (balRes.data ?? []).filter((r) =>
-        onlyOverdue ? Boolean(r.overdue) : true
-      );
+      let items = balances.filter((r) => (onlyOverdue ? r.overdue : true));
 
       if (filters.batchName) {
         const needle = filters.batchName.toLowerCase();
         items = items.filter((r) =>
-          (r.batch_id ? bMap.get(r.batch_id)?.name ?? "" : "")
-            .toLowerCase()
-            .includes(needle)
+          (bMap.get(r.batch_id)?.name ?? "").toLowerCase().includes(needle)
         );
       }
 
-      const totalPaise = items.reduce(
-        (acc, r) => acc + (r.outstanding_paise ?? 0),
-        0
-      );
+      const totalPaise = items.reduce((acc, r) => acc + r.outstanding_paise, 0);
 
       const rows = items.slice(0, 25).map((r) => {
-        const st = r.student_id ? sMap.get(r.student_id) : null;
-        const bt = r.batch_id ? bMap.get(r.batch_id) : null;
+        const st = sMap.get(r.student_id);
+        const bt = bMap.get(r.batch_id);
         return {
           Student: st?.full_name ?? "Unknown",
           "Admission No": st?.admission_no ?? "—",
           Batch: bt?.name ?? "—",
           "Due Date": formatDateIN(r.due_date),
           Outstanding: formatINR(r.outstanding_paise),
-          Status: r.overdue ? "Overdue" : (r.payment_status ?? "unpaid"),
+          Status: r.overdue ? "Overdue" : r.payment_status,
         };
       });
 
@@ -138,15 +123,17 @@ export async function executeIntentQuery(
         };
       }
 
-      const { data: matches, error: sErr } = await supabase
-        .from("students")
-        .select("id, full_name, admission_no")
-        .eq("workspace_id", workspaceId)
-        .ilike("full_name", `%${nameQuery}%`)
-        .limit(10);
+      const matches = db
+        .prepare(
+          "SELECT id, full_name, admission_no FROM students WHERE workspace_id = ? AND full_name LIKE ? LIMIT 10"
+        )
+        .all(workspaceId, `%${nameQuery}%`) as Array<{
+        id: string;
+        full_name: string;
+        admission_no: string;
+      }>;
 
-      if (sErr) throw sErr;
-      if (!matches || matches.length === 0) {
+      if (matches.length === 0) {
         return {
           answer: `No student matching "${nameQuery}" was found in this workspace.`,
           columns: [],
@@ -166,54 +153,55 @@ export async function executeIntentQuery(
       }
 
       const student = matches[0];
-      const { data: fees, error: fErr } = await supabase
-        .from("v_fee_balances")
-        .select("*")
-        .eq("workspace_id", workspaceId)
-        .eq("student_id", student.id);
-
-      if (fErr) throw fErr;
-
-      const totalOutstanding = (fees ?? []).reduce(
-        (acc, f) => acc + (f.outstanding_paise ?? 0),
+      const fees = listFeeBalances(workspaceId, { studentId: student.id });
+      const totalOutstanding = fees.reduce(
+        (acc, f) => acc + f.outstanding_paise,
         0
       );
 
       return {
         answer: `${student.full_name} (${student.admission_no}) has a total outstanding balance of ${formatINR(totalOutstanding)}.`,
         columns: ["Label", "Due Date", "Agreed", "Paid", "Outstanding", "Status"],
-        rows: (fees ?? []).map((f) => ({
-          Label: f.label ?? "Fee",
+        rows: fees.map((f) => ({
+          Label: f.label,
           "Due Date": formatDateIN(f.due_date),
           Agreed: formatINR(f.amount_paise),
           Paid: formatINR(f.posted_paid_paise),
           Outstanding: formatINR(f.outstanding_paise),
-          Status: f.overdue ? "Overdue" : (f.payment_status ?? "unpaid"),
+          Status: f.overdue ? "Overdue" : f.payment_status,
         })),
       };
     }
 
     case "get_collections": {
       const { from, to, label } = resolvePeriodDates(filters);
-      const { data, error } = await supabase
-        .from("payments")
-        .select("amount_paise, method, paid_at, reference")
-        .eq("workspace_id", workspaceId)
-        .eq("status", "posted")
-        .gte("paid_at", `${from}T00:00:00+05:30`)
-        .lte("paid_at", `${to}T23:59:59+05:30`)
-        .order("paid_at", { ascending: false });
+      const allPayments = db
+        .prepare(
+          "SELECT amount_paise, method, paid_at, reference FROM payments WHERE workspace_id = ? AND status = 'posted' ORDER BY paid_at DESC"
+        )
+        .all(workspaceId) as Array<{
+        amount_paise: number;
+        method: string;
+        paid_at: string;
+        reference: string;
+      }>;
 
-      if (error) throw error;
-      const totalPaise = (data ?? []).reduce(
-        (acc, p) => acc + p.amount_paise,
-        0
-      );
+      const filtered = allPayments.filter((p) => {
+        const istDate = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Kolkata",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date(p.paid_at));
+        return istDate >= from && istDate <= to;
+      });
+
+      const totalPaise = filtered.reduce((acc, p) => acc + p.amount_paise, 0);
 
       return {
-        answer: `Posted collections for ${label} (Asia/Kolkata): ${formatINR(totalPaise)} across ${(data ?? []).length} payment(s). Voided payments are excluded.`,
+        answer: `Posted collections for ${label} (Asia/Kolkata): ${formatINR(totalPaise)} across ${filtered.length} payment(s). Voided payments are excluded.`,
         columns: ["Reference", "Date", "Method", "Amount"],
-        rows: (data ?? []).slice(0, 20).map((p) => ({
+        rows: filtered.slice(0, 20).map((p) => ({
           Reference: p.reference,
           Date: formatDateIN(p.paid_at),
           Method: p.method.toUpperCase(),
@@ -224,16 +212,16 @@ export async function executeIntentQuery(
 
     case "get_attendance_summary": {
       const { from, to, label } = resolvePeriodDates(filters);
-      const { data, error } = await supabase
-        .from("attendance")
-        .select("status")
-        .eq("workspace_id", workspaceId)
-        .gte("attendance_date", from)
-        .lte("attendance_date", to);
+      const rows = db
+        .prepare(
+          "SELECT status FROM attendance WHERE workspace_id = ? AND attendance_date >= ? AND attendance_date <= ?"
+        )
+        .all(workspaceId, from, to) as Array<{
+        status: "present" | "absent" | "late" | "leave";
+      }>;
 
-      if (error) throw error;
       const counts = { present: 0, absent: 0, late: 0, leave: 0 };
-      for (const row of data ?? []) {
+      for (const row of rows) {
         counts[row.status]++;
       }
       const rate = calculateAttendanceRate(counts);
@@ -246,35 +234,39 @@ export async function executeIntentQuery(
           { Metric: "Late", Count: counts.late },
           { Metric: "Absent", Count: counts.absent },
           { Metric: "Leave (excluded from rate)", Count: counts.leave },
-          {
-            Metric: "Attendance Rate",
-            Count: rate === null ? "—" : `${rate}%`,
-          },
+          { Metric: "Attendance Rate", Count: rate === null ? "—" : `${rate}%` },
         ],
       };
     }
 
     case "list_low_attendance": {
       const threshold = filters.thresholdPercent ?? 75;
-      const [attRes, enrRes] = await Promise.all([
-        supabase
-          .from("attendance")
-          .select("enrollment_id, status")
-          .eq("workspace_id", workspaceId),
-        supabase
-          .from("enrollments")
-          .select("id, students(full_name, admission_no), batches(name)")
-          .eq("workspace_id", workspaceId)
-          .eq("status", "active"),
-      ]);
-      if (attRes.error) throw attRes.error;
-      if (enrRes.error) throw enrRes.error;
+      const attRows = db
+        .prepare("SELECT enrollment_id, status FROM attendance WHERE workspace_id = ?")
+        .all(workspaceId) as Array<{
+        enrollment_id: string;
+        status: "present" | "absent" | "late" | "leave";
+      }>;
+      const enrollments = db
+        .prepare(
+          `SELECT e.id, s.full_name, s.admission_no, b.name AS batch_name
+           FROM enrollments e
+           JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
+           JOIN batches b ON b.workspace_id = e.workspace_id AND b.id = e.batch_id
+           WHERE e.workspace_id = ? AND e.status = 'active'`
+        )
+        .all(workspaceId) as Array<{
+        id: string;
+        full_name: string;
+        admission_no: string;
+        batch_name: string;
+      }>;
 
       const byEnr = new Map<
         string,
         { present: number; absent: number; late: number; leave: number }
       >();
-      for (const a of attRes.data ?? []) {
+      for (const a of attRows) {
         const b = byEnr.get(a.enrollment_id) ?? {
           present: 0,
           absent: 0,
@@ -286,20 +278,15 @@ export async function executeIntentQuery(
       }
 
       const lowRows: Record<string, string | number>[] = [];
-      for (const e of enrRes.data ?? []) {
+      for (const e of enrollments) {
         const c = byEnr.get(e.id);
         if (!c) continue;
         const rate = calculateAttendanceRate(c);
         if (rate !== null && rate < threshold) {
-          const st = e.students as unknown as {
-            full_name: string;
-            admission_no: string;
-          } | null;
-          const bt = e.batches as unknown as { name: string } | null;
           lowRows.push({
-            Student: st?.full_name ?? "Unknown",
-            "Admission No": st?.admission_no ?? "—",
-            Batch: bt?.name ?? "—",
+            Student: e.full_name,
+            "Admission No": e.admission_no,
+            Batch: e.batch_name,
             "Rate (%)": `${rate}%`,
             "P / L / A": `${c.present} / ${c.late} / ${c.absent}`,
           });
@@ -317,38 +304,38 @@ export async function executeIntentQuery(
     }
 
     case "count_active_students": {
-      const { data, error } = await supabase
-        .from("enrollments")
-        .select("student_id, students!inner(active)")
-        .eq("workspace_id", workspaceId)
-        .eq("status", "active")
-        .eq("students.active", true);
+      const row = db
+        .prepare(
+          `SELECT COUNT(DISTINCT e.student_id) AS cnt
+           FROM enrollments e
+           JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
+           WHERE e.workspace_id = ? AND e.status = 'active' AND s.active = 1`
+        )
+        .get(workspaceId) as { cnt: number };
 
-      if (error) throw error;
-      const distinct = new Set((data ?? []).map((r) => r.student_id));
       return {
-        answer: `There are currently ${distinct.size} active enrolled student(s).`,
+        answer: `There are currently ${row.cnt} active enrolled student(s).`,
         columns: ["Metric", "Value"],
-        rows: [{ Metric: "Active Enrolled Students", Value: distinct.size }],
+        rows: [{ Metric: "Active Enrolled Students", Value: row.cnt }],
       };
     }
 
     case "list_pending_enquiries": {
-      const { data, error } = await supabase
-        .from("enquiries")
-        .select("full_name, contact, status, source, courses(name)")
-        .eq("workspace_id", workspaceId)
-        .in("status", ["new", "contacted", "interested"])
-        .order("created_at", { ascending: false });
-
-      if (error) throw error;
-      const rows = (data ?? []).map((eq) => ({
-        Name: eq.full_name,
-        Contact: eq.contact,
-        Course: (eq.courses as unknown as { name: string } | null)?.name ?? "—",
-        Status: eq.status,
-        Source: eq.source,
-      }));
+      const rows = db
+        .prepare(
+          `SELECT eq.full_name, eq.contact, eq.status, eq.source, c.name AS course_name
+           FROM enquiries eq
+           LEFT JOIN courses c ON c.workspace_id = eq.workspace_id AND c.id = eq.interested_course_id
+           WHERE eq.workspace_id = ? AND eq.status IN ('new', 'contacted', 'interested')
+           ORDER BY eq.created_at DESC`
+        )
+        .all(workspaceId) as Array<{
+        full_name: string;
+        contact: string;
+        status: string;
+        source: string;
+        course_name: string | null;
+      }>;
 
       return {
         answer:
@@ -356,7 +343,13 @@ export async function executeIntentQuery(
             ? "There are no open enquiries."
             : `There are ${rows.length} open enquiry record(s) awaiting follow-up or conversion.`,
         columns: ["Name", "Contact", "Course", "Status", "Source"],
-        rows,
+        rows: rows.map((eq) => ({
+          Name: eq.full_name,
+          Contact: eq.contact,
+          Course: eq.course_name ?? "—",
+          Status: eq.status,
+          Source: eq.source,
+        })),
       };
     }
 

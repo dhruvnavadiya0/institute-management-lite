@@ -11,7 +11,7 @@ const askSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const { supabase, session } = await requireApiSession();
+    const { session } = await requireApiSession();
     const body = await request.json();
     const { question } = askSchema.parse(body);
 
@@ -23,8 +23,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await executeIntentQuery(
-      supabase,
+    const result = executeIntentQuery(
       session.workspaceId,
       classification.intent
     );

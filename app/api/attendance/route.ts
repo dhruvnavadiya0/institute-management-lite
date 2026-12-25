@@ -4,10 +4,12 @@ import { handleApiError, jsonError, jsonOk } from "@/lib/api/responses";
 import { saveAttendanceSchema } from "@/lib/validation/schemas";
 import { calculateAttendanceRate } from "@/lib/domain/metrics";
 import { getTodayIST } from "@/lib/utils";
+import { getDb } from "@/lib/db/sqlite";
+import { saveAttendanceTx } from "@/lib/db/domain";
 
 export async function GET(request: NextRequest) {
   try {
-    const { supabase, session } = await requireApiSession();
+    const { session } = await requireApiSession();
     const { searchParams } = new URL(request.url);
     const batchId = searchParams.get("batchId");
     const date = searchParams.get("date") || getTodayIST();
@@ -16,52 +18,51 @@ export async function GET(request: NextRequest) {
       return jsonError("batchId query parameter is required", 400);
     }
 
-    const { data: enrollments, error: enrErr } = await supabase
-      .from("enrollments")
-      .select("id, student_id, joined_on, left_on, status, students(id, admission_no, full_name, active)")
-      .eq("workspace_id", session.workspaceId)
-      .eq("batch_id", batchId)
-      .lte("joined_on", date)
-      .order("joined_on", { ascending: true });
-
-    if (enrErr) throw enrErr;
-
-    const eligible = (enrollments ?? []).filter(
-      (e) =>
-        (e.left_on === null || e.left_on >= date) &&
-        (e.status === "active" || e.left_on !== null)
-    );
+    const db = getDb();
+    const eligible = db
+      .prepare(
+        `SELECT e.id, e.student_id, e.joined_on, e.left_on, e.status,
+                s.admission_no, s.full_name, s.active
+         FROM enrollments e
+         JOIN students s ON s.workspace_id = e.workspace_id AND s.id = e.student_id
+         WHERE e.workspace_id = ? AND e.batch_id = ? AND e.joined_on <= ?
+           AND (e.left_on IS NULL OR e.left_on >= ?)
+           AND (e.status = 'active' OR e.left_on IS NOT NULL)
+         ORDER BY e.joined_on ASC`
+      )
+      .all(session.workspaceId, batchId, date, date) as Array<{
+      id: string;
+      student_id: string;
+      admission_no: string;
+      full_name: string;
+    }>;
 
     const eligibleIds = eligible.map((e) => e.id);
-    const { data: marks, error: attErr } =
+    const marks =
       eligibleIds.length > 0
-        ? await supabase
-            .from("attendance")
-            .select("id, enrollment_id, attendance_date, status, updated_at")
-            .eq("workspace_id", session.workspaceId)
-            .eq("attendance_date", date)
-            .in("enrollment_id", eligibleIds)
-        : { data: [], error: null };
+        ? (db
+            .prepare(
+              `SELECT id, enrollment_id, attendance_date, status, updated_at
+               FROM attendance
+               WHERE workspace_id = ? AND attendance_date = ?
+                 AND enrollment_id IN (${eligibleIds.map(() => "?").join(",")})`
+            )
+            .all(session.workspaceId, date, ...eligibleIds) as Array<{
+            enrollment_id: string;
+            status: "present" | "absent" | "late" | "leave";
+            updated_at: string;
+          }>)
+        : [];
 
-    if (attErr) throw attErr;
-
-    const markMap = new Map(
-      (marks ?? []).map((m) => [m.enrollment_id, m])
-    );
+    const markMap = new Map(marks.map((m) => [m.enrollment_id, m]));
 
     const roster = eligible.map((e) => {
-      const student = e.students as unknown as {
-        id: string;
-        admission_no: string;
-        full_name: string;
-        active: boolean;
-      };
       const existing = markMap.get(e.id);
       return {
         enrollmentId: e.id,
-        studentId: student.id,
-        admissionNo: student.admission_no,
-        fullName: student.full_name,
+        studentId: e.student_id,
+        admissionNo: e.admission_no,
+        fullName: e.full_name,
         status: existing?.status ?? null,
         updatedAt: existing?.updated_at ?? null,
       };
@@ -74,22 +75,26 @@ export async function GET(request: NextRequest) {
       else counts[r.status]++;
     }
 
-    // Also fetch recent 10 dates of batch attendance history
-    const { data: historyRows, error: histErr } =
+    const historyRows =
       eligibleIds.length > 0
-        ? await supabase
-            .from("attendance")
-            .select("attendance_date, status")
-            .eq("workspace_id", session.workspaceId)
-            .in("enrollment_id", eligibleIds)
-            .order("attendance_date", { ascending: false })
-            .limit(200)
-        : { data: [], error: null };
+        ? (db
+            .prepare(
+              `SELECT attendance_date, status
+               FROM attendance
+               WHERE workspace_id = ? AND enrollment_id IN (${eligibleIds.map(() => "?").join(",")})
+               ORDER BY attendance_date DESC LIMIT 200`
+            )
+            .all(session.workspaceId, ...eligibleIds) as Array<{
+            attendance_date: string;
+            status: "present" | "absent" | "late" | "leave";
+          }>)
+        : [];
 
-    if (histErr) throw histErr;
-
-    const byDate = new Map<string, { present: number; absent: number; late: number; leave: number }>();
-    for (const row of historyRows ?? []) {
+    const byDate = new Map<
+      string,
+      { present: number; absent: number; late: number; leave: number }
+    >();
+    for (const row of historyRows) {
       const bucket = byDate.get(row.attendance_date) ?? {
         present: 0,
         absent: 0,
@@ -127,22 +132,19 @@ export async function GET(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const { supabase, session } = await requireApiSession(["admin", "staff"]);
+    const { session } = await requireApiSession(["admin", "staff"]);
     const body = await request.json();
     const parsed = saveAttendanceSchema.parse(body);
 
-    const { data, error } = await supabase.rpc("save_attendance", {
-      p_workspace_id: session.workspaceId,
-      p_batch_id: parsed.batchId,
-      p_attendance_date: parsed.attendanceDate,
-      p_records: parsed.records.map((r) => ({
-        enrollment_id: r.enrollmentId,
-        status: r.status,
-      })),
+    const result = saveAttendanceTx({
+      workspaceId: session.workspaceId,
+      actorUserId: session.userId,
+      batchId: parsed.batchId,
+      attendanceDate: parsed.attendanceDate,
+      records: parsed.records,
     });
 
-    if (error) throw error;
-    return jsonOk({ result: data });
+    return jsonOk({ result });
   } catch (err) {
     return handleApiError(err);
   }

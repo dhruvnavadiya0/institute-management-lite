@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { requireApiSession } from "@/lib/auth/session";
 import { handleApiError, jsonError, jsonOk } from "@/lib/api/responses";
 import { updateCourseSchema } from "@/lib/validation/schemas";
-import type { Database } from "@/lib/db/database.types";
+import { DbError, getDb } from "@/lib/db/sqlite";
 
 export async function PATCH(
   request: NextRequest,
@@ -10,26 +10,47 @@ export async function PATCH(
 ) {
   try {
     const { id } = await context.params;
-    const { supabase, session } = await requireApiSession(["admin"]);
+    const { session } = await requireApiSession(["admin"]);
     const body = await request.json();
     const parsed = updateCourseSchema.parse(body);
 
-    const updates: Database["public"]["Tables"]["courses"]["Update"] = {};
-    if (parsed.name !== undefined) updates.name = parsed.name;
-    if (parsed.description !== undefined) updates.description = parsed.description;
-    if (parsed.active !== undefined) updates.active = parsed.active;
+    const db = getDb();
+    const sets: string[] = ["updated_at = datetime('now')"];
+    const params: unknown[] = [];
+    if (parsed.name !== undefined) {
+      sets.push("name = ?");
+      params.push(parsed.name);
+    }
+    if (parsed.description !== undefined) {
+      sets.push("description = ?");
+      params.push(parsed.description);
+    }
+    if (parsed.active !== undefined) {
+      sets.push("active = ?");
+      params.push(parsed.active ? 1 : 0);
+    }
+    params.push(session.workspaceId, id);
 
-    const { data, error } = await supabase
-      .from("courses")
-      .update(updates)
-      .eq("workspace_id", session.workspaceId)
-      .eq("id", id)
-      .select("*")
-      .maybeSingle();
+    try {
+      const info = db
+        .prepare(
+          `UPDATE courses SET ${sets.join(", ")} WHERE workspace_id = ? AND id = ?`
+        )
+        .run(...params);
+      if (info.changes === 0) return jsonError("Course not found", 404);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("UNIQUE")) {
+        throw new DbError("Course name already exists in workspace", "23505");
+      }
+      throw err;
+    }
 
-    if (error) throw error;
-    if (!data) return jsonError("Course not found", 404);
-    return jsonOk({ course: data });
+    const row = db
+      .prepare("SELECT * FROM courses WHERE workspace_id = ? AND id = ?")
+      .get(session.workspaceId, id) as Record<string, unknown> & {
+      active: number;
+    };
+    return jsonOk({ course: { ...row, active: Boolean(row.active) } });
   } catch (err) {
     return handleApiError(err);
   }

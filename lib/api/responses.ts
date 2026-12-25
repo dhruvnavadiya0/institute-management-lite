@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AuthError } from "@/lib/auth/session";
+import { DbError } from "@/lib/db/sqlite";
 
 export function jsonOk<T>(data: T, status = 200) {
   return NextResponse.json(data, { status });
@@ -37,6 +38,18 @@ export function handleApiError(err: unknown) {
 
   if (err instanceof SyntaxError) {
     return jsonError("Invalid JSON request body", 400);
+  }
+
+  if (err instanceof DbError) {
+    const status =
+      err.code === "23505"
+        ? 409
+        : err.code === "23503"
+          ? 404
+          : err.code === "42501"
+            ? 403
+            : 400;
+    return jsonError(err.message, status);
   }
 
   const pgErr = err as PgLikeError | null;

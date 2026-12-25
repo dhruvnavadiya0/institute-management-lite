@@ -1,9 +1,9 @@
+import crypto from "node:crypto";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
-import { getSupabasePublicEnv } from "@/lib/supabase/env";
-import type { Database } from "@/lib/db/database.types";
+import { getDb } from "@/lib/db/sqlite";
 
-export type WorkspaceRole = Database["public"]["Enums"]["workspace_role"];
+export type WorkspaceRole = "admin" | "staff";
 
 export interface WorkspaceSession {
   userId: string;
@@ -23,91 +23,133 @@ export class AuthError extends Error {
   }
 }
 
+export const SESSION_COOKIE_NAME = "classdesk_session";
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+function getAuthSecret(): string {
+  return (
+    process.env.AUTH_SECRET?.trim() ||
+    "classdesk-local-dev-secret-change-in-production"
+  );
+}
+
+export function createSessionToken(userId: string): string {
+  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
+  const payload = Buffer.from(JSON.stringify({ userId, exp })).toString(
+    "base64url"
+  );
+  const sig = crypto
+    .createHmac("sha256", getAuthSecret())
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifySessionToken(token: string): { userId: string } | null {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", getAuthSecret())
+    .update(payload)
+    .digest("base64url");
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8")
+    ) as { userId?: string; exp?: number };
+    if (!parsed.userId || !parsed.exp) return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return { userId: parsed.userId };
+  } catch {
+    return null;
+  }
+}
+
 export type PageSessionResult =
-  | {
-      ok: true;
-      supabase: Awaited<ReturnType<typeof createClient>>;
-      session: WorkspaceSession;
-    }
+  | { ok: true; session: WorkspaceSession }
   | {
       ok: false;
-      reason: "missing_env" | "unauthenticated" | "no_workspace" | "error";
+      reason: "unauthenticated" | "no_workspace" | "error";
       message: string;
     };
 
-/**
- * Resolve authenticated user and their workspace membership without throwing.
- * Safe for Server Components (prevents unhandled SSR exceptions).
- */
-export async function getOptionalPageSession(): Promise<PageSessionResult> {
-  if (!getSupabasePublicEnv()) {
+function loadWorkspaceSessionByUserId(userId: string): PageSessionResult {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT u.id AS user_id, u.email, wm.workspace_id, wm.role, w.name AS workspace_name, w.timezone
+       FROM users u
+       JOIN workspace_members wm ON wm.user_id = u.id
+       JOIN workspaces w ON w.id = wm.workspace_id
+       WHERE u.id = ?
+       LIMIT 1`
+    )
+    .get(userId) as
+    | {
+        user_id: string;
+        email: string;
+        workspace_id: string;
+        role: WorkspaceRole;
+        workspace_name: string;
+        timezone: string;
+      }
+    | undefined;
+
+  if (!row) {
     return {
       ok: false,
-      reason: "missing_env",
+      reason: "no_workspace",
       message:
-        "Supabase environment variables (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) are not configured.",
+        "Account is not assigned to any institute workspace in workspace_members.",
     };
   }
 
+  return {
+    ok: true,
+    session: {
+      userId: row.user_id,
+      email: row.email,
+      workspaceId: row.workspace_id,
+      workspaceName: row.workspace_name,
+      timezone: row.timezone,
+      role: row.role,
+    },
+  };
+}
+
+export async function getOptionalPageSession(): Promise<PageSessionResult> {
   try {
-    const supabase = await createClient();
-    let {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser();
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
 
-    const demoEmail = process.env.DEMO_AUTO_SIGNIN_EMAIL?.trim();
-    const demoPassword = process.env.DEMO_AUTO_SIGNIN_PASSWORD?.trim();
-
-    if ((userError || !user) && demoEmail && demoPassword) {
-      const signInRes = await supabase.auth.signInWithPassword({
-        email: demoEmail,
-        password: demoPassword,
-      });
-      user = signInRes.data.user;
-      userError = signInRes.error;
+    if (token) {
+      const verified = verifySessionToken(token);
+      if (verified) {
+        return loadWorkspaceSessionByUserId(verified.userId);
+      }
     }
 
-    if (userError || !user) {
-      return {
-        ok: false,
-        reason: "unauthenticated",
-        message: "Sign in to access this institute workspace.",
-      };
+    const demoEmail = process.env.DEMO_AUTO_SIGNIN_EMAIL?.trim().toLowerCase();
+    if (demoEmail) {
+      const db = getDb();
+      const user = db
+        .prepare("SELECT id FROM users WHERE lower(email) = ?")
+        .get(demoEmail) as { id: string } | undefined;
+      if (user) {
+        return loadWorkspaceSessionByUserId(user.id);
+      }
     }
-
-    const { data: membership, error: memberError } = await supabase
-      .from("workspace_members")
-      .select("workspace_id, role, workspaces(name, timezone)")
-      .eq("user_id", user.id)
-      .limit(1)
-      .maybeSingle();
-
-    if (memberError || !membership) {
-      return {
-        ok: false,
-        reason: "no_workspace",
-        message:
-          "Your account is signed in, but is not assigned to any institute workspace in workspace_members.",
-      };
-    }
-
-    const ws = membership.workspaces as unknown as {
-      name: string;
-      timezone: string;
-    } | null;
 
     return {
-      ok: true,
-      supabase,
-      session: {
-        userId: user.id,
-        email: user.email ?? "",
-        workspaceId: membership.workspace_id,
-        workspaceName: ws?.name ?? "Institute Workspace",
-        timezone: ws?.timezone ?? "Asia/Kolkata",
-        role: membership.role,
-      },
+      ok: false,
+      reason: "unauthenticated",
+      message: "Sign in to access this institute workspace.",
     };
   } catch (err) {
     if (
@@ -122,30 +164,20 @@ export async function getOptionalPageSession(): Promise<PageSessionResult> {
     return {
       ok: false,
       reason: "error",
-      message: "Unable to verify session with Supabase. Check project URL and keys.",
+      message: "Unable to load local workspace session.",
     };
   }
 }
 
-/**
- * Resolve authenticated user and their workspace membership for API route handlers.
- * Throws AuthError (401/403/503) handled by handleApiError().
- */
 export async function requireApiSession(
   allowedRoles?: WorkspaceRole[]
-): Promise<{
-  supabase: Awaited<ReturnType<typeof createClient>>;
-  session: WorkspaceSession;
-}> {
+): Promise<{ session: WorkspaceSession }> {
   const result = await getOptionalPageSession();
 
   if (!result.ok) {
-    if (result.reason === "missing_env" || result.reason === "error") {
-      throw new AuthError(result.message, 503);
-    }
-    if (result.reason === "no_workspace") {
+    if (result.reason === "error") throw new AuthError(result.message, 503);
+    if (result.reason === "no_workspace")
       throw new AuthError(result.message, 403);
-    }
     throw new AuthError(result.message, 401);
   }
 
@@ -156,17 +188,10 @@ export async function requireApiSession(
     );
   }
 
-  return {
-    supabase: result.supabase,
-    session: result.session,
-  };
+  return { session: result.session };
 }
 
-/**
- * Server Component helper: redirects to /login if unauthenticated.
- */
 export async function requirePageSession(): Promise<{
-  supabase: Awaited<ReturnType<typeof createClient>>;
   session: WorkspaceSession;
 }> {
   const result = await getOptionalPageSession();
@@ -176,8 +201,5 @@ export async function requirePageSession(): Promise<{
     }
     throw new AuthError(result.message, 503);
   }
-  return {
-    supabase: result.supabase,
-    session: result.session,
-  };
+  return { session: result.session };
 }

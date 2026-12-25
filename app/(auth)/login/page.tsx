@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { GraduationCap } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
 import { Alert, Button, Card, Input } from "@/components/ui/primitives";
 
 export default function LoginPage() {
@@ -13,32 +12,29 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function submitCredentials(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
 
     try {
-      const supabase = createClient();
-      const { error: authError } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), password }),
       });
+      const data = await res.json();
 
-      if (authError) {
-        setError(authError.message);
+      if (!res.ok) {
+        setError(data.error || "Invalid email or password");
         setLoading(false);
         return;
       }
 
       router.push("/dashboard");
       router.refresh();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to sign in right now. Check Supabase configuration."
-      );
+    } catch {
+      setError("Unable to sign in right now. Please try again.");
       setLoading(false);
     }
   }
@@ -53,7 +49,7 @@ export default function LoginPage() {
           <div>
             <h1 className="text-lg font-semibold text-slate-900">ClassDesk</h1>
             <p className="text-xs text-slate-500">
-              Institute Management Lite · Staff & Admin Sign-In
+              Institute Management Lite · Local Sign-In
             </p>
           </div>
         </div>
@@ -64,7 +60,7 @@ export default function LoginPage() {
           </Alert>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={submitCredentials} className="space-y-4">
           <div>
             <label
               htmlFor="email"
@@ -107,20 +103,34 @@ export default function LoginPage() {
         </form>
 
         <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-          <p className="font-medium text-slate-800">Demo & Reviewer Access</p>
+          <p className="font-medium text-slate-800">Local Demo Accounts</p>
           <p className="mt-1">
-            Sign in with a provisioned Supabase Auth user assigned to{" "}
-            <span className="font-medium">Summit Learning Centre</span>, or
-            configure{" "}
-            <code className="rounded bg-slate-200/70 px-1 py-0.5">
-              DEMO_AUTO_SIGNIN_EMAIL
-            </code>{" "}
-            and{" "}
-            <code className="rounded bg-slate-200/70 px-1 py-0.5">
-              DEMO_AUTO_SIGNIN_PASSWORD
-            </code>{" "}
-            in server environment variables for automatic demo access.
+            Click below to fill the seeded Summit Learning Centre credentials:
           </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setEmail("admin@summit-demo.local");
+                setPassword("SummitDemo2026!");
+              }}
+            >
+              Fill Admin Demo
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setEmail("staff@summit-demo.local");
+                setPassword("SummitStaff2026!");
+              }}
+            >
+              Fill Staff Demo
+            </Button>
+          </div>
         </div>
       </Card>
     </div>

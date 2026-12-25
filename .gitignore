@@ -15,6 +15,9 @@ build/
 .env.test.local
 .env.production.local
 
+# Local SQLite database
+data/*.db*
+
 # Supabase local temp
 supabase/.temp/
 
