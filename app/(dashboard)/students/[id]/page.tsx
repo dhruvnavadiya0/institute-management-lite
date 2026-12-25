@@ -10,6 +10,7 @@ import {
   Button,
   Card,
   Input,
+  Modal,
   Skeleton,
 } from "@/components/ui/primitives";
 import { useWorkspaceRole } from "@/components/layout/AppShell";
@@ -73,6 +74,7 @@ export default function StudentProfilePage() {
   const [guardianName, setGuardianName] = useState("");
   const [guardianContact, setGuardianContact] = useState("");
   const [saving, setSaving] = useState(false);
+  const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -131,6 +133,7 @@ export default function StudentProfilePage() {
 
   async function handleToggleArchive() {
     if (!student) return;
+    setSaving(true);
     setError(null);
     setSuccess(null);
     try {
@@ -141,10 +144,13 @@ export default function StudentProfilePage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Update failed");
+      setArchiveConfirmOpen(false);
       setSuccess(student.active ? "Student archived." : "Student restored.");
       await loadProfile();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -184,7 +190,10 @@ export default function StudentProfilePage() {
           </Badge>
         </div>
         {isAdmin && (
-          <Button variant="outline" onClick={handleToggleArchive}>
+          <Button
+            variant="outline"
+            onClick={() => setArchiveConfirmOpen(true)}
+          >
             {student.active ? "Archive Student" : "Restore Student"}
           </Button>
         )}
@@ -390,6 +399,42 @@ export default function StudentProfilePage() {
           )}
         </Card>
       </div>
+      <Modal
+        open={archiveConfirmOpen}
+        onClose={() => setArchiveConfirmOpen(false)}
+        title={
+          student.active ? "Confirm Archive Student" : "Confirm Restore Student"
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            {student.active
+              ? `Archive ${student.full_name} (${student.admission_no})? Financial history and attendance records are preserved.`
+              : `Restore ${student.full_name} (${student.admission_no}) to active students?`}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setArchiveConfirmOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={student.active ? "danger" : "primary"}
+              disabled={saving}
+              onClick={handleToggleArchive}
+            >
+              {saving
+                ? "Updating..."
+                : student.active
+                  ? "Archive Student"
+                  : "Restore Student"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

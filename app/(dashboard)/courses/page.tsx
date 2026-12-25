@@ -35,6 +35,7 @@ export default function CoursesPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<Course | null>(null);
 
   const loadCourses = useCallback(async () => {
     setLoading(true);
@@ -99,23 +100,28 @@ export default function CoursesPage() {
     }
   }
 
-  async function toggleActive(c: Course) {
+  async function confirmToggleActive() {
+    if (!archiveTarget) return;
+    setSubmitting(true);
     setError(null);
     setSuccess(null);
     try {
-      const res = await fetch(`/api/courses/${c.id}`, {
+      const res = await fetch(`/api/courses/${archiveTarget.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active: !c.active }),
+        body: JSON.stringify({ active: !archiveTarget.active }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to update status");
       setSuccess(
-        `Course "${c.name}" marked ${!c.active ? "active" : "archived"}.`
+        `Course "${archiveTarget.name}" marked ${!archiveTarget.active ? "active" : "archived"}.`
       );
+      setArchiveTarget(null);
       await loadCourses();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update course");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -183,7 +189,7 @@ export default function CoursesPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => toggleActive(c)}
+                    onClick={() => setArchiveTarget(c)}
                   >
                     {c.active ? "Archive" : "Restore"}
                   </Button>
@@ -235,6 +241,42 @@ export default function CoursesPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+      <Modal
+        open={Boolean(archiveTarget)}
+        onClose={() => setArchiveTarget(null)}
+        title={
+          archiveTarget?.active ? "Confirm Archive Course" : "Confirm Restore Course"
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            {archiveTarget?.active
+              ? `Archive "${archiveTarget.name}"? Existing enrollments and history are preserved.`
+              : `Restore "${archiveTarget?.name ?? ""}" to active courses?`}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setArchiveTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={archiveTarget?.active ? "danger" : "primary"}
+              disabled={submitting}
+              onClick={confirmToggleActive}
+            >
+              {submitting
+                ? "Updating..."
+                : archiveTarget?.active
+                  ? "Archive Course"
+                  : "Restore Course"}
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

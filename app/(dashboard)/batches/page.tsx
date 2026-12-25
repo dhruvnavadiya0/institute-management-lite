@@ -49,6 +49,7 @@ export default function BatchesPage() {
   const [scheduleText, setScheduleText] = useState("");
   const [feeRupees, setFeeRupees] = useState("15000");
   const [submitting, setSubmitting] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<Batch | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -133,21 +134,28 @@ export default function BatchesPage() {
     }
   }
 
-  async function toggleActive(b: Batch) {
+  async function confirmToggleActive() {
+    if (!archiveTarget) return;
+    setSubmitting(true);
     setError(null);
     setSuccess(null);
     try {
-      const res = await fetch(`/api/batches/${b.id}`, {
+      const res = await fetch(`/api/batches/${archiveTarget.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active: !b.active }),
+        body: JSON.stringify({ active: !archiveTarget.active }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to update batch");
-      setSuccess(`Batch "${b.name}" ${!b.active ? "activated" : "archived"}.`);
+      setSuccess(
+        `Batch "${archiveTarget.name}" ${!archiveTarget.active ? "activated" : "archived"}.`
+      );
+      setArchiveTarget(null);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update batch");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -243,7 +251,7 @@ export default function BatchesPage() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => toggleActive(b)}
+                              onClick={() => setArchiveTarget(b)}
                             >
                               {b.active ? "Archive" : "Restore"}
                             </Button>
@@ -331,6 +339,42 @@ export default function BatchesPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+      <Modal
+        open={Boolean(archiveTarget)}
+        onClose={() => setArchiveTarget(null)}
+        title={
+          archiveTarget?.active ? "Confirm Archive Batch" : "Confirm Restore Batch"
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            {archiveTarget?.active
+              ? `Archive "${archiveTarget.name}"? New admissions to this batch will be disabled while existing records remain intact.`
+              : `Restore "${archiveTarget?.name ?? ""}" to active batches?`}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setArchiveTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant={archiveTarget?.active ? "danger" : "primary"}
+              disabled={submitting}
+              onClick={confirmToggleActive}
+            >
+              {submitting
+                ? "Updating..."
+                : archiveTarget?.active
+                  ? "Archive Batch"
+                  : "Restore Batch"}
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );
