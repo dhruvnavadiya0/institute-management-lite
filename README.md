@@ -35,7 +35,24 @@ NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<your-local-publishable-key>
 
 GEMINI_API_KEY=<your-gemini-api-key>
 GEMINI_MODEL=gemini-2.5-flash
+
+# Optional: server-only auto-login for public demo deployments
+DEMO_AUTO_SIGNIN_EMAIL=
+DEMO_AUTO_SIGNIN_PASSWORD=
 ```
+
+### Vercel Environment Variables
+
+Set these in **Vercel Project Settings -> Environment Variables** before deploying:
+
+| Variable | Required | Notes |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Yes | Your Supabase project URL (`https://<ref>.supabase.co`) |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Your Supabase publishable/anon key (also accepts `NEXT_PUBLIC_SUPABASE_ANON_KEY`) |
+| `GEMINI_API_KEY` | Yes (for AI) | Server-side Google Gemini API key |
+| `GEMINI_MODEL` | Optional | Defaults to `gemini-2.5-flash` |
+| `DEMO_AUTO_SIGNIN_EMAIL` | Optional | Server-only email for automatic public demo sign-in; if omitted, users sign in at `/login` |
+| `DEMO_AUTO_SIGNIN_PASSWORD` | Optional | Server-only password paired with `DEMO_AUTO_SIGNIN_EMAIL` |
 
 ## Deploying to Vercel
 
