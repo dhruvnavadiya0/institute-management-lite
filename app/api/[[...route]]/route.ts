@@ -89,13 +89,16 @@ async function dispatch(
         return jsonError("Invalid email or password", 401);
       }
 
+      const isHttps =
+        request.nextUrl.protocol === "https:" ||
+        request.headers.get("x-forwarded-proto") === "https";
       const token = createSessionToken(user.id);
       const res = NextResponse.json({ ok: true, email: user.email });
       res.cookies.set(SESSION_COOKIE_NAME, token, {
         httpOnly: true,
         sameSite: "lax",
         path: "/",
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttps,
         maxAge: 60 * 60 * 24 * 7,
       });
       return res;
@@ -1197,10 +1200,7 @@ async function dispatch(
 
       const classification = await classifyIntent(question);
       if (!classification.ok) {
-        return jsonError(
-          `AI provider (${classification.provider}) is unavailable: ${classification.error}. Core dashboard operations remain available.`,
-          503
-        );
+        return jsonError(classification.error, classification.status);
       }
 
       const result = await executeIntentQuery(

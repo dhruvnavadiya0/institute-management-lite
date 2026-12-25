@@ -29,14 +29,17 @@ export function handleApiError(err: unknown) {
   }
 
   if (err instanceof ZodError) {
-    return jsonError(
-      "Validation failed",
-      400,
-      err.issues.map((i) => ({
-        path: i.path.join("."),
-        message: i.message,
-      }))
-    );
+    const issues = err.issues.map((i) => ({
+      path: i.path.join("."),
+      message: i.message,
+    }));
+    const first = issues[0];
+    const summary = first
+      ? first.path
+        ? `${first.path}: ${first.message}`
+        : first.message
+      : "Validation failed";
+    return jsonError(summary, 400, issues);
   }
 
   if (err instanceof SyntaxError) {

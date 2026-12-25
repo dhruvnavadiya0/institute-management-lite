@@ -32,13 +32,31 @@ const GEMINI_INTENT_SCHEMA = {
   required: ["intent", "filters"],
 };
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("AI_TIMEOUT")),
+      ms
+    );
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export async function classifyWithGemini(question: string): Promise<{
   intent: AiIntentPayload;
   model: string;
 }> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured");
+    throw new Error("AI_NOT_CONFIGURED");
   }
 
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
@@ -48,16 +66,19 @@ export async function classifyWithGemini(question: string): Promise<{
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: question,
-        config: {
-          systemInstruction: INTENT_SYSTEM_PROMPT,
-          responseMimeType: "application/json",
-          responseSchema: GEMINI_INTENT_SCHEMA,
-          temperature: 0.1,
-        },
-      });
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: question,
+          config: {
+            systemInstruction: INTENT_SYSTEM_PROMPT,
+            responseMimeType: "application/json",
+            responseSchema: GEMINI_INTENT_SCHEMA,
+            temperature: 0.1,
+          },
+        }),
+        15000
+      );
 
       const rawText = response.text?.trim();
       if (!rawText) {
@@ -72,9 +93,10 @@ export async function classifyWithGemini(question: string): Promise<{
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
-        throw new Error(
-          "Gemini API rate limit reached (free tier). Please wait a few seconds and try again."
-        );
+        throw new Error("AI_RATE_LIMIT");
+      }
+      if (msg === "AI_TIMEOUT" || msg.includes("Timeout")) {
+        throw new Error("AI_TIMEOUT");
       }
     }
   }

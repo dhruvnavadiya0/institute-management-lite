@@ -13,8 +13,52 @@ export type ClassificationResult =
   | {
       ok: false;
       provider: "gemini" | "ollama";
+      status: 429 | 503;
       error: string;
     };
+
+function sanitizeAiError(err: unknown): { status: 429 | 503; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const name = err instanceof Error ? err.name : "";
+
+  if (
+    raw.includes("AI_RATE_LIMIT") ||
+    raw.includes("429") ||
+    raw.includes("RESOURCE_EXHAUSTED")
+  ) {
+    return {
+      status: 429,
+      message:
+        "AI request limit reached. Please wait a few seconds and try again.",
+    };
+  }
+
+  if (
+    raw.includes("AI_TIMEOUT") ||
+    name === "TimeoutError" ||
+    name === "AbortError"
+  ) {
+    return {
+      status: 503,
+      message:
+        "AI assistant timed out. Please try again or use the Reports page.",
+    };
+  }
+
+  if (raw.includes("AI_NOT_CONFIGURED")) {
+    return {
+      status: 503,
+      message:
+        "AI assistant is not configured on this server. Core institute operations remain available.",
+    };
+  }
+
+  return {
+    status: 503,
+    message:
+      "AI assistant is temporarily unavailable. Core institute operations remain available.",
+  };
+}
 
 export async function classifyIntent(
   question: string
@@ -38,12 +82,13 @@ export async function classifyIntent(
       latencyMs: Date.now() - start,
     };
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : `${provider} AI provider unavailable`;
+    console.error(`[AI ${provider} Error]`, err);
+    const sanitized = sanitizeAiError(err);
     return {
       ok: false,
       provider,
-      error: message,
+      status: sanitized.status,
+      error: sanitized.message,
     };
   }
 }
