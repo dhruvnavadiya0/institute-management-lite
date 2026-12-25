@@ -71,8 +71,8 @@ export default function AssistantPage() {
           AI Institute Assistant
         </h1>
         <p className="text-sm text-slate-500">
-          Read-only natural-language assistant powered by Gemini (with optional
-          local Qwen2.5:3B). All totals come directly from PostgreSQL.
+          Read-only natural-language assistant powered by Gemini. All totals
+          come directly from PostgreSQL.
         </p>
       </div>
 

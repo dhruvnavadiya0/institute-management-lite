@@ -29,8 +29,8 @@
 - `/dashboard` (live `get_dashboard_metrics`, open enquiries, upcoming/overdue dues) and `/reports` (date/batch filters, Recharts daily collections bar chart and attendance rate line chart)
 
 ## Phase 7 — AI institute assistant
-**Status:** PASSED (Implementation & schema tests verified; live Ollama/Gemini evaluation not run in browser yet)
-- Read-only intent classifier (`lib/ai/intent-schema.ts`, `lib/ai/ollama.ts` using `qwen2.5:3b`, `lib/ai/gemini.ts` using `@google/genai` when `GEMINI_API_KEY` is configured)
+**Status:** PASSED (Gemini structured-output & schema tests verified)
+- Read-only intent classifier (`lib/ai/intent-schema.ts`, `lib/ai/gemini.ts` using `@google/genai` with `responseSchema`)
 - Parameterized workspace-scoped query handlers (`lib/ai/query-handlers.ts`), `/api/ai/ask`, and `/assistant` chat UI
 
 ## Phase 8 — QA, build, and documentation

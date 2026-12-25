@@ -6,7 +6,7 @@ Operations dashboard for coaching institutes and tuition centres: enquiries, adm
 
 - **App:** Next.js 15 (App Router), TypeScript, Tailwind CSS, Lucide React, Recharts, Zod
 - **Database & Auth:** Supabase PostgreSQL + `@supabase/ssr` (RLS + composite workspace FKs + transactional RPCs)
-- **AI Assistant:** Local Ollama (`qwen2.5:3b` default) and optional Gemini (`@google/genai`)
+- **AI Assistant:** Google Gemini (`@google/genai`, `gemini-2.5-flash` default)
 
 ## Local Setup
 
@@ -14,7 +14,7 @@ Operations dashboard for coaching institutes and tuition centres: enquiries, adm
 
 - Node.js 20+ and npm
 - Docker Desktop (for local Supabase)
-- Ollama with `qwen2.5:3b` (`ollama pull qwen2.5:3b`) for local AI
+- Google Gemini API key (`GEMINI_API_KEY`) for the AI assistant
 
 ### 2. Start Local Supabase & Apply Migrations + Seed
 
@@ -27,21 +27,15 @@ This applies all migrations in `supabase/migrations/`, seeds **Summit Learning C
 
 ### 3. Configure Environment Variables
 
-Copy `.env.example` to `.env.local` and fill in your local Supabase URL & publishable key (printed by `npx supabase start`):
+Copy `.env.example` to `.env.local` and fill in your local Supabase URL, publishable key (printed by `npx supabase start`), and `GEMINI_API_KEY`:
 
 ```env
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<your-local-publishable-key>
 
-AI_PROVIDER=ollama
-OLLAMA_BASE_URL=http://127.0.0.1:11434
-OLLAMA_MODEL=qwen2.5:3b
-
-GEMINI_API_KEY=
+GEMINI_API_KEY=<your-gemini-api-key>
 GEMINI_MODEL=gemini-2.5-flash
 ```
-
-To use Gemini instead of local Ollama (e.g. on Vercel), set `AI_PROVIDER=gemini` and provide `GEMINI_API_KEY` in `.env.local` or Vercel environment variables.
 
 ## Deploying to Vercel
 

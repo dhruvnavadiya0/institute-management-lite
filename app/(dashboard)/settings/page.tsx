@@ -4,8 +4,7 @@ import { Badge, Card } from "@/components/ui/primitives";
 
 export default async function SettingsPage() {
   const { session } = await requirePageSession();
-  const aiProvider = process.env.AI_PROVIDER || "gemini";
-  const ollamaModel = process.env.OLLAMA_MODEL || "qwen2.5:3b";
+  const geminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
 
   return (
@@ -55,14 +54,12 @@ export default async function SettingsPage() {
           <dl className="mt-4 space-y-2.5 text-sm">
             <div className="flex justify-between">
               <dt className="text-slate-500">Active Provider</dt>
-              <dd className="font-medium uppercase text-slate-900">
-                {aiProvider}
-              </dd>
+              <dd className="font-medium uppercase text-slate-900">Gemini</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-500">Local Ollama Model</dt>
+              <dt className="text-slate-500">Gemini Model</dt>
               <dd className="font-mono text-xs text-slate-900">
-                {ollamaModel}
+                {geminiModel}
               </dd>
             </div>
             <div className="flex justify-between">
@@ -77,7 +74,7 @@ export default async function SettingsPage() {
           <p className="mt-4 text-xs text-slate-500">
             The AI assistant is strictly read-only and maps questions to
             allowlisted parameterized queries. Core institute operations work
-            even when AI providers are offline.
+            even when the AI provider is unavailable.
           </p>
         </Card>
       </div>
