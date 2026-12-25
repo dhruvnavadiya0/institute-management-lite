@@ -5,6 +5,11 @@ import {
 } from "@/lib/domain/metrics";
 import { formatINR, rupeesToPaise } from "@/lib/utils";
 import { aiIntentSchema } from "@/lib/ai/intent-schema";
+import {
+  contactPhoneSchema,
+  optionalContactPhoneSchema,
+} from "@/lib/validation/schemas";
+import { checkRateLimit } from "@/lib/api/rate-limit";
 
 describe("domain metrics", () => {
   it("computes attendance rate excluding leave and returns null when denominator is 0", () => {
@@ -62,5 +67,26 @@ describe("AI intent schema", () => {
         filters: {},
       })
     ).toThrow();
+  });
+});
+
+describe("contact validation & rate limit", () => {
+  it("validates 10-15 digit student and guardian contact numbers", () => {
+    expect(contactPhoneSchema.parse("9000000101")).toBe("9000000101");
+    expect(contactPhoneSchema.parse("+91 98765-43210")).toBe("+91 98765-43210");
+    expect(() => contactPhoneSchema.parse("12345")).toThrow();
+    expect(() => contactPhoneSchema.parse("not-a-phone")).toThrow();
+    expect(optionalContactPhoneSchema.parse("")).toBe("");
+    expect(optionalContactPhoneSchema.parse(null)).toBeNull();
+    expect(() => optionalContactPhoneSchema.parse("999")).toThrow();
+  });
+
+  it("enforces sliding-window rate limits", () => {
+    const key = `test-rl-${Date.now()}`;
+    expect(checkRateLimit(key, 2, 60000).allowed).toBe(true);
+    expect(checkRateLimit(key, 2, 60000).allowed).toBe(true);
+    const blocked = checkRateLimit(key, 2, 60000);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
   });
 });

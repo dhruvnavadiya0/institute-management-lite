@@ -11,6 +11,7 @@ import {
   Input,
   Modal,
   Select,
+  Skeleton,
   Textarea,
 } from "@/components/ui/primitives";
 import { formatDateIN, getTodayIST, rupeesToPaise } from "@/lib/utils";
@@ -288,8 +289,11 @@ export default function EnquiriesPage() {
 
       <Card className="overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            Loading enquiries...
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
           </div>
         ) : enquiries.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
@@ -397,7 +401,10 @@ export default function EnquiriesPage() {
               Contact Number *
             </label>
             <Input
+              type="tel"
               required
+              pattern="[+\d\s\-()]{10,18}"
+              title="Enter a valid 10 to 15 digit contact number"
               value={contact}
               onChange={(e) => setContact(e.target.value)}
               placeholder="e.g. 9000000999"
@@ -570,6 +577,9 @@ export default function EnquiriesPage() {
                 Guardian Contact
               </label>
               <Input
+                type="tel"
+                pattern="[+\d\s\-()]{10,18}"
+                title="Enter a valid 10 to 15 digit guardian contact number"
                 value={guardianContact}
                 onChange={(e) => setGuardianContact(e.target.value)}
                 placeholder="Optional"

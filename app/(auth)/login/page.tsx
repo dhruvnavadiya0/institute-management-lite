@@ -49,7 +49,7 @@ export default function LoginPage() {
           <div>
             <h1 className="text-lg font-semibold text-slate-900">ClassDesk</h1>
             <p className="text-xs text-slate-500">
-              Institute Management Lite · Local Sign-In
+              Institute Management Lite · Demo Sign-In
             </p>
           </div>
         </div>
@@ -103,9 +103,13 @@ export default function LoginPage() {
         </form>
 
         <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-          <p className="font-medium text-slate-800">Local Demo Accounts</p>
+          <p className="font-medium text-slate-800">
+            Demo Accounts (Fictional Demonstration Data)
+          </p>
           <p className="mt-1">
-            Click below to fill the seeded Summit Learning Centre credentials:
+            All seeded students, enquiries, and fee records in Summit Learning
+            Centre are fictional demonstration data. Click below to fill a demo
+            account:
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             <Button

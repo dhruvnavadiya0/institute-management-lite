@@ -6,6 +6,33 @@ const isoDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
 
+export const contactPhoneSchema = z
+  .string()
+  .trim()
+  .refine(
+    (val) => {
+      if (!/^[+\d\s\-()]+$/.test(val)) return false;
+      const digits = val.replace(/\D/g, "");
+      return digits.length >= 10 && digits.length <= 15;
+    },
+    { message: "Contact number must contain 10 to 15 digits" }
+  );
+
+export const optionalContactPhoneSchema = z
+  .string()
+  .trim()
+  .nullable()
+  .optional()
+  .refine(
+    (val) => {
+      if (!val) return true;
+      if (!/^[+\d\s\-()]+$/.test(val)) return false;
+      const digits = val.replace(/\D/g, "");
+      return digits.length >= 10 && digits.length <= 15;
+    },
+    { message: "Guardian contact must contain 10 to 15 digits" }
+  );
+
 export const enquiryStatusSchema = z.enum([
   "new",
   "contacted",
@@ -16,7 +43,7 @@ export const enquiryStatusSchema = z.enum([
 
 export const createEnquirySchema = z.object({
   fullName: nonEmptyText.max(120),
-  contact: nonEmptyText.max(40),
+  contact: contactPhoneSchema,
   interestedCourseId: uuidSchema.nullable().optional(),
   source: nonEmptyText.max(40).default("walk_in"),
   notes: z.string().trim().max(1000).default(""),
@@ -24,7 +51,7 @@ export const createEnquirySchema = z.object({
 
 export const updateEnquirySchema = z.object({
   fullName: nonEmptyText.max(120).optional(),
-  contact: nonEmptyText.max(40).optional(),
+  contact: contactPhoneSchema.optional(),
   interestedCourseId: uuidSchema.nullable().optional(),
   source: nonEmptyText.max(40).optional(),
   notes: z.string().trim().max(1000).optional(),
@@ -35,7 +62,7 @@ export const convertEnquirySchema = z.object({
   admissionNo: nonEmptyText.max(40),
   batchId: uuidSchema,
   guardianName: z.string().trim().max(120).nullable().optional(),
-  guardianContact: z.string().trim().max(40).nullable().optional(),
+  guardianContact: optionalContactPhoneSchema,
   admittedOn: isoDateSchema.optional(),
   feePaise: z.number().int().min(0).default(0),
   dueDate: isoDateSchema.optional(),
@@ -72,10 +99,10 @@ export const updateBatchSchema = z.object({
 export const directAdmissionSchema = z.object({
   admissionNo: nonEmptyText.max(40),
   fullName: nonEmptyText.max(120),
-  contact: nonEmptyText.max(40),
+  contact: contactPhoneSchema,
   batchId: uuidSchema,
   guardianName: z.string().trim().max(120).nullable().optional(),
-  guardianContact: z.string().trim().max(40).nullable().optional(),
+  guardianContact: optionalContactPhoneSchema,
   admittedOn: isoDateSchema.optional(),
   feePaise: z.number().int().min(0).default(0),
   dueDate: isoDateSchema.optional(),
@@ -84,9 +111,9 @@ export const directAdmissionSchema = z.object({
 
 export const updateStudentSchema = z.object({
   fullName: nonEmptyText.max(120).optional(),
-  contact: nonEmptyText.max(40).optional(),
+  contact: contactPhoneSchema.optional(),
   guardianName: z.string().trim().max(120).nullable().optional(),
-  guardianContact: z.string().trim().max(40).nullable().optional(),
+  guardianContact: optionalContactPhoneSchema,
   active: z.boolean().optional(),
 });
 

@@ -10,7 +10,9 @@ import {
   Button,
   Card,
   Input,
+  Skeleton,
 } from "@/components/ui/primitives";
+import { useWorkspaceRole } from "@/components/layout/AppShell";
 import { formatDateIN, formatINR } from "@/lib/utils";
 
 interface StudentDetail {
@@ -53,6 +55,8 @@ interface AttendanceRow {
 }
 
 export default function StudentProfilePage() {
+  const role = useWorkspaceRole();
+  const isAdmin = role === "admin";
   const params = useParams<{ id: string }>();
   const studentId = params.id;
 
@@ -146,8 +150,12 @@ export default function StudentProfilePage() {
 
   if (loading) {
     return (
-      <div className="p-8 text-center text-sm text-slate-500">
-        Loading student profile...
+      <div className="space-y-5">
+        <Skeleton className="h-8 w-64" />
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          <Skeleton className="h-96 w-full rounded-xl" />
+          <Skeleton className="h-96 w-full rounded-xl lg:col-span-2" />
+        </div>
       </div>
     );
   }
@@ -175,9 +183,11 @@ export default function StudentProfilePage() {
             {student.active ? "active" : "archived"}
           </Badge>
         </div>
-        <Button variant="outline" onClick={handleToggleArchive}>
-          {student.active ? "Archive Student" : "Restore Student"}
-        </Button>
+        {isAdmin && (
+          <Button variant="outline" onClick={handleToggleArchive}>
+            {student.active ? "Archive Student" : "Restore Student"}
+          </Button>
+        )}
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
@@ -207,7 +217,10 @@ export default function StudentProfilePage() {
                 Contact
               </label>
               <Input
+                type="tel"
                 required
+                pattern="[+\d\s\-()]{10,18}"
+                title="Enter a valid 10 to 15 digit contact number"
                 value={contact}
                 onChange={(e) => setContact(e.target.value)}
               />
@@ -226,6 +239,9 @@ export default function StudentProfilePage() {
                 Guardian Contact
               </label>
               <Input
+                type="tel"
+                pattern="[+\d\s\-()]{10,18}"
+                title="Enter a valid 10 to 15 digit guardian contact number"
                 value={guardianContact}
                 onChange={(e) => setGuardianContact(e.target.value)}
               />

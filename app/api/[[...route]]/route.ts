@@ -7,6 +7,7 @@ import {
 } from "@/lib/auth/session";
 import { verifyPassword } from "@/lib/auth/password";
 import { handleApiError, jsonError, jsonOk } from "@/lib/api/responses";
+import { checkRateLimit, getClientIp } from "@/lib/api/rate-limit";
 import { query } from "@/lib/db/pool";
 import {
   admitStudentTx,
@@ -56,6 +57,20 @@ async function dispatch(
     // Auth
     // -----------------------------------------------------------------------
     if (r0 === "auth" && r1 === "login" && method === "POST") {
+      const ip = getClientIp(request);
+      const rl = checkRateLimit(`login:${ip}`, 10, 15 * 60 * 1000);
+      if (!rl.allowed) {
+        return NextResponse.json(
+          {
+            error: `Too many sign-in attempts. Please wait ${rl.retryAfterSeconds}s and try again.`,
+          },
+          {
+            status: 429,
+            headers: { "Retry-After": String(rl.retryAfterSeconds) },
+          }
+        );
+      }
+
       const body = await request.json();
       const { email, password } = loginSchema.parse(body);
 
@@ -736,6 +751,13 @@ async function dispatch(
         const body = await request.json();
         const parsed = updateStudentSchema.parse(body);
 
+        if (parsed.active !== undefined && session.role !== "admin") {
+          return jsonError(
+            "Insufficient permissions: admin role required to archive or restore students",
+            403
+          );
+        }
+
         const sets: string[] = [];
         const params: unknown[] = [];
         if (parsed.fullName !== undefined) {
@@ -1157,6 +1179,19 @@ async function dispatch(
     // -----------------------------------------------------------------------
     if (r0 === "ai" && r1 === "ask" && method === "POST") {
       const { session } = await requireApiSession();
+      const rl = checkRateLimit(`ai:${session.userId}`, 20, 60 * 1000);
+      if (!rl.allowed) {
+        return NextResponse.json(
+          {
+            error: `AI rate limit reached. Please wait ${rl.retryAfterSeconds}s before asking another question.`,
+          },
+          {
+            status: 429,
+            headers: { "Retry-After": String(rl.retryAfterSeconds) },
+          }
+        );
+      }
+
       const body = await request.json();
       const { question } = askSchema.parse(body);
 

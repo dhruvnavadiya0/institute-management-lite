@@ -9,6 +9,7 @@ import {
   Card,
   Input,
   Select,
+  Skeleton,
 } from "@/components/ui/primitives";
 import { formatDateIN, getTodayIST } from "@/lib/utils";
 
@@ -283,8 +284,11 @@ export default function AttendancePage() {
 
       <Card className="overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            Loading eligible roster...
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
           </div>
         ) : roster.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">

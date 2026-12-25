@@ -10,8 +10,10 @@ import {
   Input,
   Modal,
   Select,
+  Skeleton,
   Textarea,
 } from "@/components/ui/primitives";
+import { useWorkspaceRole } from "@/components/layout/AppShell";
 import { formatDateIN, formatINR, rupeesToPaise } from "@/lib/utils";
 
 interface FeeRow {
@@ -43,6 +45,8 @@ interface PaymentRow {
 }
 
 export default function FeesPage() {
+  const role = useWorkspaceRole();
+  const isAdmin = role === "admin";
   const [fees, setFees] = useState<FeeRow[]>([]);
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -214,8 +218,11 @@ export default function FeesPage() {
 
       <Card className="overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            Loading fee balances...
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
           </div>
         ) : fees.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
@@ -349,7 +356,7 @@ export default function FeesPage() {
                           <Printer className="h-3.5 w-3.5" />
                           Receipt
                         </Button>
-                        {p.status === "posted" && (
+                        {isAdmin && p.status === "posted" && (
                           <Button
                             size="sm"
                             variant="ghost"

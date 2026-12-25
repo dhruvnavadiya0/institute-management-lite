@@ -11,7 +11,9 @@ import {
   Input,
   Modal,
   Select,
+  Skeleton,
 } from "@/components/ui/primitives";
+import { useWorkspaceRole } from "@/components/layout/AppShell";
 import { formatINR, rupeesToPaise } from "@/lib/utils";
 
 interface Course {
@@ -32,6 +34,8 @@ interface Batch {
 }
 
 export default function BatchesPage() {
+  const role = useWorkspaceRole();
+  const isAdmin = role === "admin";
   const [batches, setBatches] = useState<Batch[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
@@ -157,10 +161,12 @@ export default function BatchesPage() {
             rosters.
           </p>
         </div>
-        <Button onClick={openCreate}>
-          <Plus className="h-4 w-4" />
-          Add Batch
-        </Button>
+        {isAdmin && (
+          <Button onClick={openCreate}>
+            <Plus className="h-4 w-4" />
+            Add Batch
+          </Button>
+        )}
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
@@ -168,8 +174,11 @@ export default function BatchesPage() {
 
       <Card className="overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">
-            Loading batches...
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
           </div>
         ) : batches.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
@@ -186,7 +195,7 @@ export default function BatchesPage() {
                   <th className="px-4 py-3">Fee Template</th>
                   <th className="px-4 py-3">Active Students</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  {isAdmin && <th className="px-4 py-3 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -221,24 +230,26 @@ export default function BatchesPage() {
                           {b.active ? "active" : "archived"}
                         </Badge>
                       </td>
-                      <td data-label="Actions" className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openEdit(b)}
-                          >
-                            Edit
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => toggleActive(b)}
-                          >
-                            {b.active ? "Archive" : "Restore"}
-                          </Button>
-                        </div>
-                      </td>
+                      {isAdmin && (
+                        <td data-label="Actions" className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openEdit(b)}
+                            >
+                              Edit
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => toggleActive(b)}
+                            >
+                              {b.active ? "Archive" : "Restore"}
+                            </Button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { createContext, useContext, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -22,6 +22,12 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/primitives";
 import type { WorkspaceRole } from "@/lib/auth/session";
+
+const RoleContext = createContext<WorkspaceRole>("staff");
+
+export function useWorkspaceRole(): WorkspaceRole {
+  return useContext(RoleContext);
+}
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
@@ -176,9 +182,11 @@ export function AppShell({
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
-          <div key={pathname} className="animate-page-enter">
-            {children}
-          </div>
+          <RoleContext.Provider value={role}>
+            <div key={pathname} className="animate-page-enter">
+              {children}
+            </div>
+          </RoleContext.Provider>
         </main>
       </div>
     </div>

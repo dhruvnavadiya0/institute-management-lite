@@ -44,6 +44,12 @@ export default async function SettingsPage() {
                 </Badge>
               </dd>
             </div>
+            <div className="flex justify-between">
+              <dt className="text-slate-500">Dataset</dt>
+              <dd>
+                <Badge tone="warning">Fictional Demonstration Data</Badge>
+              </dd>
+            </div>
           </dl>
         </Card>
 

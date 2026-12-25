@@ -9,8 +9,10 @@ import {
   Card,
   Input,
   Modal,
+  Skeleton,
   Textarea,
 } from "@/components/ui/primitives";
+import { useWorkspaceRole } from "@/components/layout/AppShell";
 
 interface Course {
   id: string;
@@ -21,6 +23,8 @@ interface Course {
 }
 
 export default function CoursesPage() {
+  const role = useWorkspaceRole();
+  const isAdmin = role === "admin";
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -125,10 +129,12 @@ export default function CoursesPage() {
             changes).
           </p>
         </div>
-        <Button onClick={openCreate}>
-          <Plus className="h-4 w-4" />
-          Add Course
-        </Button>
+        {isAdmin && (
+          <Button onClick={openCreate}>
+            <Plus className="h-4 w-4" />
+            Add Course
+          </Button>
+        )}
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
@@ -136,9 +142,11 @@ export default function CoursesPage() {
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         {loading ? (
-          <Card className="col-span-full p-8 text-center text-sm text-slate-500">
-            Loading courses...
-          </Card>
+          <>
+            <Skeleton className="h-40 w-full rounded-xl" />
+            <Skeleton className="h-40 w-full rounded-xl" />
+            <Skeleton className="h-40 w-full rounded-xl" />
+          </>
         ) : courses.length === 0 ? (
           <Card className="col-span-full p-8 text-center text-sm text-slate-500">
             No courses configured yet.
@@ -163,22 +171,24 @@ export default function CoursesPage() {
                   batches
                 </p>
               </div>
-              <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openEdit(c)}
-                >
-                  Edit
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => toggleActive(c)}
-                >
-                  {c.active ? "Archive" : "Restore"}
-                </Button>
-              </div>
+              {isAdmin && (
+                <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openEdit(c)}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => toggleActive(c)}
+                  >
+                    {c.active ? "Archive" : "Restore"}
+                  </Button>
+                </div>
+              )}
             </Card>
           ))
         )}
