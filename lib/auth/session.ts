@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { getStore } from "@/lib/db/store";
+import { DbConfigError, query } from "@/lib/db/pool";
 
 export type WorkspaceRole = "admin" | "staff";
 
@@ -27,10 +27,14 @@ export const SESSION_COOKIE_NAME = "classdesk_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 function getAuthSecret(): string {
-  return (
-    process.env.AUTH_SECRET?.trim() ||
-    "classdesk-local-dev-secret-change-in-production"
-  );
+  const secret = process.env.AUTH_SECRET?.trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new DbConfigError(
+      "AUTH_SECRET is not configured in production environment variables."
+    );
+  }
+  return "classdesk-local-dev-secret";
 }
 
 export function createSessionToken(userId: string): string {
@@ -79,32 +83,46 @@ export type PageSessionResult =
       message: string;
     };
 
-function loadWorkspaceSessionByUserId(userId: string): PageSessionResult {
-  const db = getStore();
-  const user = db.users.find((u) => u.id === userId);
-  const member = db.workspace_members.find((m) => m.user_id === userId);
-  const ws = member
-    ? db.workspaces.find((w) => w.id === member.workspace_id)
-    : undefined;
+async function loadWorkspaceSessionByUserId(
+  userId: string
+): Promise<PageSessionResult> {
+  const { rows } = await query<{
+    user_id: string;
+    email: string;
+    workspace_id: string;
+    role: WorkspaceRole;
+    workspace_name: string;
+    timezone: string;
+  }>(
+    `SELECT u.id AS user_id, u.email, wm.workspace_id, wm.role,
+            w.name AS workspace_name, w.timezone
+     FROM public.users u
+     JOIN public.workspace_members wm ON wm.user_id = u.id
+     JOIN public.workspaces w ON w.id = wm.workspace_id
+     WHERE u.id = $1 AND u.active = true
+     LIMIT 1`,
+    [userId]
+  );
 
-  if (!user || !member || !ws) {
+  const row = rows[0];
+  if (!row) {
     return {
       ok: false,
       reason: "no_workspace",
       message:
-        "Account is not assigned to any institute workspace in workspace_members.",
+        "Account is not assigned to any active institute workspace in workspace_members.",
     };
   }
 
   return {
     ok: true,
     session: {
-      userId: user.id,
-      email: user.email,
-      workspaceId: ws.id,
-      workspaceName: ws.name,
-      timezone: ws.timezone,
-      role: member.role,
+      userId: row.user_id,
+      email: row.email,
+      workspaceId: row.workspace_id,
+      workspaceName: row.workspace_name,
+      timezone: row.timezone,
+      role: row.role,
     },
   };
 }
@@ -117,16 +135,18 @@ export async function getOptionalPageSession(): Promise<PageSessionResult> {
     if (token) {
       const verified = verifySessionToken(token);
       if (verified) {
-        return loadWorkspaceSessionByUserId(verified.userId);
+        return await loadWorkspaceSessionByUserId(verified.userId);
       }
     }
 
     const demoEmail = process.env.DEMO_AUTO_SIGNIN_EMAIL?.trim().toLowerCase();
     if (demoEmail) {
-      const db = getStore();
-      const user = db.users.find((u) => u.email.toLowerCase() === demoEmail);
-      if (user) {
-        return loadWorkspaceSessionByUserId(user.id);
+      const { rows } = await query<{ id: string }>(
+        "SELECT id FROM public.users WHERE lower(email) = $1 AND active = true LIMIT 1",
+        [demoEmail]
+      );
+      if (rows[0]) {
+        return await loadWorkspaceSessionByUserId(rows[0].id);
       }
     }
 
@@ -144,11 +164,18 @@ export async function getOptionalPageSession(): Promise<PageSessionResult> {
     ) {
       throw err;
     }
+    if (err instanceof DbConfigError) {
+      return {
+        ok: false,
+        reason: "error",
+        message: err.message,
+      };
+    }
     console.error("[Session Error]", err);
     return {
       ok: false,
       reason: "error",
-      message: "Unable to load local workspace session.",
+      message: "Unable to connect to Neon PostgreSQL database.",
     };
   }
 }
