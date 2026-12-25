@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import {
+  calculateAttendanceRate,
+  deriveFeeStatus,
+} from "@/lib/domain/metrics";
+import { formatINR, rupeesToPaise } from "@/lib/utils";
+import { aiIntentSchema } from "@/lib/ai/intent-schema";
+
+describe("domain metrics", () => {
+  it("computes attendance rate excluding leave and returns null when denominator is 0", () => {
+    expect(
+      calculateAttendanceRate({ present: 7, late: 1, absent: 2, leave: 3 })
+    ).toBe(80);
+    expect(
+      calculateAttendanceRate({ present: 0, late: 0, absent: 0, leave: 4 })
+    ).toBeNull();
+  });
+
+  it("derives fee status accurately in integer paise", () => {
+    expect(deriveFeeStatus(1500000, 0)).toEqual({
+      outstandingPaise: 1500000,
+      status: "unpaid",
+    });
+    expect(deriveFeeStatus(1500000, 1000000)).toEqual({
+      outstandingPaise: 500000,
+      status: "partial",
+    });
+    expect(deriveFeeStatus(1500000, 1500000)).toEqual({
+      outstandingPaise: 0,
+      status: "paid",
+    });
+  });
+});
+
+describe("INR money helpers", () => {
+  it("parses rupee strings to integer paise and rejects invalid values", () => {
+    expect(rupeesToPaise("15000")).toBe(1500000);
+    expect(rupeesToPaise("10,000.50")).toBe(1000050);
+    expect(rupeesToPaise("-500")).toBeNull();
+    expect(rupeesToPaise("abc")).toBeNull();
+  });
+
+  it("formats paise in Indian rupee grouping", () => {
+    expect(formatINR(1500000)).toContain("15,000.00");
+  });
+});
+
+describe("AI intent schema", () => {
+  it("accepts valid read-only intent", () => {
+    const parsed = aiIntentSchema.parse({
+      intent: "list_overdue_fees",
+      filters: { batchName: "Mathematics Batch A" },
+    });
+    expect(parsed.intent).toBe("list_overdue_fees");
+    expect(parsed.filters.batchName).toBe("Mathematics Batch A");
+  });
+
+  it("rejects arbitrary SQL or unknown intents", () => {
+    expect(() =>
+      aiIntentSchema.parse({
+        intent: "drop_table_students",
+        filters: {},
+      })
+    ).toThrow();
+  });
+});
